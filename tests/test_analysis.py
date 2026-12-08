@@ -112,6 +112,10 @@ def test_defect_boxes():
     (x, y, w, h), = visualize.defect_boxes(m)
     assert x >= 0 and y >= 0 and x + w <= 224 and y + h <= 224 and w >= visualize.BOX_MIN_SIDE
     m[:] = False
+    m[100:110, 100:104] = True
+    m[100, 112] = True                                  # fragment 8 px away: boxes overlap -> one box
+    assert len(visualize.defect_boxes(m)) == 1
+    m[:] = False
     m[50:60, 50:60] = m[50:60, 62:70] = True            # two close fragments -> one box
     m[150:190, 150:200] = True                          # far region -> its own box
     boxes = sorted(visualize.defect_boxes(m))

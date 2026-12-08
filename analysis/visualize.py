@@ -53,7 +53,8 @@ def defect_boxes(mask, min_side=BOX_MIN_SIDE, pad=BOX_PAD, merge=BOX_MERGE):
     Many real Burrs and Stains cover only a few pixels at 224, so the outline
     alone is invisible in a printed figure: the box (as in Fig. 4 of the
     assignment) marks where to look. Close fragments are merged, every box is
-    padded and at least `min_side` wide, and it stays inside the image.
+    padded and at least `min_side` wide, it stays inside the image, and
+    overlapping boxes are joined.
     """
     mask = np.asarray(mask, dtype=bool)
     if not mask.any():
@@ -74,8 +75,22 @@ def defect_boxes(mask, min_side=BOX_MIN_SIDE, pad=BOX_PAD, merge=BOX_MERGE):
                 y0, y1 = lo, hi
             else:
                 x0, x1 = lo, hi
-        boxes.append((x0, y0, x1 - x0, y1 - y0))
-    return boxes
+        boxes.append((x0, y0, x1, y1))
+    # after padding, boxes of nearby fragments can overlap: draw their union once
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                a, b = boxes[i], boxes[j]
+                if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+                    boxes[i] = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+                    del boxes[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return [(x0, y0, x1 - x0, y1 - y0) for x0, y0, x1, y1 in boxes]
 
 
 def draw_boxes(ax, boxes, color):
