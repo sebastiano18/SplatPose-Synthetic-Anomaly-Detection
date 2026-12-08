@@ -15,12 +15,19 @@ from pathlib import Path
 import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.patches import Rectangle
+from scipy import ndimage
 
 from analysis import metrics
 from common import eval as ev
 from common import io, paths
 
 CMAP = "jet"
+# Fixed colour per defect type, the same in every figure. "good" is drawn as an outline on top.
+TYPE_COLORS = {"good": "black", "Burrs": "tab:orange", "Missing": "tab:green", "Stains": "tab:red"}
+BOX_MIN_SIDE = 24   # px at 224: even a 1-pixel defect gets a box you can see in the report
+BOX_PAD = 4         # px around each defect region
+BOX_MERGE = 3       # px: fragments closer than this form one box
 
 
 # ------------------------------------------------------------------ helpers ----
@@ -38,6 +45,43 @@ def overlay(image, amap, vmin, vmax, alpha=0.5):
     norm = np.clip((np.asarray(amap, dtype=np.float32) - vmin) / (vmax - vmin), 0, 1)
     heat = matplotlib.colormaps[CMAP](norm)[..., :3]
     return (1 - alpha) * image + alpha * heat
+
+
+def defect_boxes(mask, min_side=BOX_MIN_SIDE, pad=BOX_PAD, merge=BOX_MERGE):
+    """One (x0, y0, w, h) box per defect region of a bool mask, in pixel units.
+
+    Many real Burrs and Stains cover only a few pixels at 224, so the outline
+    alone is invisible in a printed figure: the box (as in Fig. 4 of the
+    assignment) marks where to look. Close fragments are merged, every box is
+    padded and at least `min_side` wide, and it stays inside the image.
+    """
+    mask = np.asarray(mask, dtype=bool)
+    if not mask.any():
+        return []
+    h, w = mask.shape
+    grown = ndimage.binary_dilation(mask, iterations=merge) if merge else mask
+    labels, _ = ndimage.label(grown)
+    boxes = []
+    for sl in ndimage.find_objects(labels):
+        y0, y1 = sl[0].start - pad, sl[0].stop + pad
+        x0, x1 = sl[1].start - pad, sl[1].stop + pad
+        for lo, hi, size, axis in ((y0, y1, h, 0), (x0, x1, w, 1)):
+            extra = max(0, min_side - (hi - lo))
+            lo, hi = lo - extra // 2, hi + extra - extra // 2
+            shift = max(0, -lo) - max(0, hi - size)        # move back inside the image
+            lo, hi = max(0, lo + shift), min(size, hi + shift)
+            if axis == 0:
+                y0, y1 = lo, hi
+            else:
+                x0, x1 = lo, hi
+        boxes.append((x0, y0, x1 - x0, y1 - y0))
+    return boxes
+
+
+def draw_boxes(ax, boxes, color):
+    for x0, y0, bw, bh in boxes:
+        # imshow puts pixel centres on integers, so pixel edges are at -0.5
+        ax.add_patch(Rectangle((x0 - 0.5, y0 - 0.5), bw, bh, fill=False, edgecolor=color, linewidth=1.2))
 
 
 def ref_path(refs_dir, n):
@@ -81,8 +125,8 @@ def plot_examples(cls, rows, maps, mad_root, indices, masks=None, refs_dir=None,
                   title=None, out=None):
     """Grid with one row per selected test image.
 
-    Columns: test image (GT outline in green) · reference render (if refs_dir) ·
-    anomaly map over the image · GT mask.
+    Columns: test image (GT outline and box in green) · reference render (if refs_dir) ·
+    anomaly map over the image (box in white) · GT mask (box in red).
     `maps` are already post-processed (common.eval.postprocess), all of the class.
     """
     vmin, vmax = display_range(maps)
@@ -111,6 +155,10 @@ def plot_examples(cls, rows, maps, mad_root, indices, masks=None, refs_dir=None,
                 ax.set_title(cols[c])
         if mask.any():
             axs[r, 0].contour(mask, levels=[0.5], colors="lime", linewidths=0.8)
+            boxes = defect_boxes(mask)
+            draw_boxes(axs[r, 0], boxes, "lime")
+            draw_boxes(axs[r, len(cols) - 2], boxes, "white")
+            draw_boxes(axs[r, len(cols) - 1], boxes, "red")
         label = f"{row['id']}"
         if scores is not None:
             label += f"\nscore {scores[i]:.3g}"
@@ -125,17 +173,33 @@ def plot_examples(cls, rows, maps, mad_root, indices, masks=None, refs_dir=None,
     return fig
 
 
-def plot_score_hist(scores, rows, ax=None, title=None):
+def plot_score_hist(scores, rows, ax=None, title=None, bins=20):
     """Distribution of image scores per defect type: shows which types overlap
-    with good images (questions Q1/Q2 of the assignment)."""
+    with good images (questions Q1/Q2 of the assignment).
+
+    Each type is normalised to its own total, because there are only 20-36 good
+    images against 100+ Missing ones; good images are a black outline drawn last,
+    so they stay visible on top of the defect types.
+    """
     ax = ax or plt.subplots(figsize=(6, 3.5))[1]
+    scores = np.asarray(scores, dtype=float)
     types = np.array([r["defect_type"] for r in rows])
-    bins = np.histogram_bin_edges(scores, bins=30)
-    for t in io.DEFECT_TYPES:
-        if (types == t).any():
-            ax.hist(scores[types == t], bins=bins, alpha=0.5, label=f"{t} ({(types == t).sum()})")
+    edges = np.histogram_bin_edges(scores, bins=bins)
+    order = [t for t in io.DEFECT_TYPES if t != "good"] + ["good"]
+    for t in order:
+        sel = scores[types == t]
+        if len(sel) == 0:
+            continue
+        weights = np.full(len(sel), 1.0 / len(sel))
+        label = f"{t} ({len(sel)})"
+        if t == "good":
+            ax.hist(sel, bins=edges, weights=weights, histtype="step", linewidth=2,
+                    color=TYPE_COLORS[t], label=label, zorder=3)
+        else:
+            ax.hist(sel, bins=edges, weights=weights, histtype="stepfilled", alpha=0.35,
+                    edgecolor=TYPE_COLORS[t], facecolor=TYPE_COLORS[t], label=label)
     ax.set_xlabel("image score (max of the map)")
-    ax.set_ylabel("images")
+    ax.set_ylabel("share of images of the type")
     ax.legend(fontsize=8)
     if title:
         ax.set_title(title)

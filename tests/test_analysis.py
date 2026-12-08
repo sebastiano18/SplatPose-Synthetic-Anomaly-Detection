@@ -101,6 +101,34 @@ def test_pick_examples():
     assert len(visualize.pick_examples(rows, scores, 2, "random")) == 4
 
 
+def test_defect_boxes():
+    m = np.zeros((224, 224), bool)
+    assert visualize.defect_boxes(m) == []
+    m[100, 100] = True                                  # 1-pixel stain: still a visible box
+    (x, y, w, h), = visualize.defect_boxes(m)
+    assert w == h == visualize.BOX_MIN_SIDE and x <= 100 < x + w and y <= 100 < y + h
+    m[:] = False
+    m[0:3, 220:224] = True                              # in the corner: box stays inside
+    (x, y, w, h), = visualize.defect_boxes(m)
+    assert x >= 0 and y >= 0 and x + w <= 224 and y + h <= 224 and w >= visualize.BOX_MIN_SIDE
+    m[:] = False
+    m[50:60, 50:60] = m[50:60, 62:70] = True            # two close fragments -> one box
+    m[150:190, 150:200] = True                          # far region -> its own box
+    boxes = sorted(visualize.defect_boxes(m))
+    margin = visualize.BOX_PAD + visualize.BOX_MERGE      # merge dilation + padding
+    assert len(boxes) == 2 and boxes[1][2:] == (50 + 2 * margin, 40 + 2 * margin)
+
+
+def test_score_hist_types_normalised():
+    rows = [{"defect_type": t} for t in ["good"] * 4 + ["Missing"] * 40]
+    scores = np.linspace(0, 1, 44)
+    ax = visualize.plot_score_hist(scores, rows)
+    labels = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert labels == ["Missing (40)", "good (4)"]       # good drawn last, on top
+    assert ax.get_ylim()[1] <= 1.05                      # shares, not counts (40 > 1)
+    visualize.plt.close("all")
+
+
 def test_plot_run_with_and_without_refs(fake, tmp_path):
     mad, index_dir, rows = fake
     run = tmp_path / "runs" / "default" / CLS
