@@ -141,7 +141,7 @@ Colonne di `index.csv`: `sample_id, edit_id, view_id, defect_type, label, visibl
 | Regola | Valore |
 |---|---|
 | Maschera | Render "Gaussiane editate in bianco, resto in nero". Per **Missing**: render delle Gaussiane rimosse *prima* dell'edit. Salvata soft con `io.save_soft_mask`, binarizzata a **0.5** da `io.load_mask(..., soft=True)`. |
-| Difetto non visibile | Se a 224 ha meno di **50 pixel** (`io.is_visible_defect`) la vista diventa `defect_type = good`, `label = 0`. `visible_pixels` resta nel CSV. Sono esempi negativi utili. |
+| Difetto non visibile | Se a 224 ha meno di **10 pixel** (`io.MIN_DEFECT_PIXELS`, `io.is_visible_defect`) la vista diventa `defect_type = good`, `label = 0`. `visible_pixels` resta nel CSV. Sono esempi negativi utili. |
 | Viste | Distribuite come le viste di test di MAD: riusare `generate_samples` di `prepare_lego_ad.py`. Nessuna immagine del test set di MAD si usa per generare dati. |
 | Riferimento con errore di posa | Pre-calcolato da C con `poses.perturb_c2w` (proposta iniziale: fino a 2° di rotazione e 2 % della distanza camera-oggetto). Così il training della testa non richiede il rasterizzatore. |
 | Edit riproducibili | `edit.json` basta a ricostruire lo splat editato e renderizzarlo da nuove viste. |
