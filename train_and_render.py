@@ -3,7 +3,7 @@ import os
 import wandb
 from pathlib import Path
 
-from common import paths
+from common import io, paths
 
 from gaussian_splatting.train import *
 
@@ -40,6 +40,15 @@ pre_parser.add_argument(
     "-run_name", type=str, default=None,
     help="shared splat run name; default: <prefix>_s<seed>",
 )                        
+
+pre_parser.add_argument(
+    "-save_iters", type=int, nargs="*", default=[3000, 7000, 15000],
+    help="intermediate iterations at which the splat is also saved (ablation on the 3DGS iterations)",
+)
+pre_parser.add_argument(
+    "-only_train", type=int, default=0,
+    help="1: stop after the 3DGS training; pose estimation and maps are then done by pipeline.run_splatpose",
+)
 
 lego_args = pre_parser.parse_args()
 
@@ -101,7 +110,7 @@ if config["train"] != 0:
     parser.add_argument('--debug_from', type=int, default=-1)
     parser.add_argument('--detect_anomaly', action='store_true', default=False)
     parser.add_argument("--test_iterations", nargs="+", type=int, default=[7_000, config["3dgs_iters"]])
-    parser.add_argument("--save_iterations", nargs="+", type=int, default=[config["3dgs_iters"]])
+    parser.add_argument("--save_iterations", nargs="+", type=int, default=[it for it in lego_args.save_iters if it < config["3dgs_iters"]])
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--checkpoint_iterations", nargs="+", type=int, default=[])
     parser.add_argument("--start_checkpoint", type=str, default = None)
@@ -118,6 +127,9 @@ if config["train"] != 0:
     end.record()
     torch.cuda.synchronize()
     train_time_millis = start.elapsed_time(end)
+    io.write_meta(result_dir, run=run_name, cls=config["classname"], seed=config["seed"],
+                  iterations=config["3dgs_iters"], saved_iterations=sorted(set(args.save_iterations)),
+                  source=str(data_path), train_seconds=train_time_millis / 1000)
     
     if config["wandb"] != 0:
         wandb.log({
@@ -130,6 +142,9 @@ else:
             "train_seconds" : 0
         })
     print("skipping training!")
+
+if lego_args.only_train != 0:
+    raise SystemExit(0)
     
 from pose_estimation import main_pose_estimation
 from utils_pose_est import ModelHelper, update_config
