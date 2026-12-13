@@ -75,6 +75,19 @@ def test_perturbation_is_bounded():
     assert rot_deg <= 2.0 and trans <= 0.05
 
 
+# ------------------------------------------------------------------- paths ----
+
+def test_shared_data_paths(monkeypatch, tmp_path):
+    from common import paths
+
+    monkeypatch.setenv(paths.ENV_VAR, str(tmp_path))
+    assert paths.data_dir() == tmp_path / "data"
+    assert paths.mad_dir() == tmp_path / "data" / "MAD-Sim"
+    assert paths.mad_3dgs_dir() == tmp_path / "data" / "MAD-Sim_3dgs"
+    assert paths.mad_subsets_dir() == tmp_path / "data" / "MAD-Sim_Subsets"
+    assert paths.loftr_checkpoint() == tmp_path / "data" / "loftr" / "indoor_ds_new.ckpt"
+
+
 # -------------------------------------------------------------------- io ----
 
 def test_load_image_composites_alpha_on_white(tmp_path):

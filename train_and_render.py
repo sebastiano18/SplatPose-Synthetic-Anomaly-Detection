@@ -1,6 +1,9 @@
 
 import os
 import wandb
+from pathlib import Path
+
+from common import paths
 
 from gaussian_splatting.train import *
 
@@ -21,7 +24,7 @@ classnames = ["01Gorilla", "02Unicorn", "03Mallard", "04Turtle", "05Whale", "06B
 pre_parser = ArgumentParser(description="Parameters of the LEGO training run")
 pre_parser.add_argument("-k", metavar="K", type=int, help="number of pose estimation steps", default=175)
 pre_parser.add_argument("-c", "-classname", metavar="c", type=str, help="current class to run experiments on",
-                        default="01Gorilla")
+                        default="02Unicorn")
 pre_parser.add_argument("-wandb_config", metavar="WC", type=str, help="the wandb config to use", default="None")
 pre_parser.add_argument("-p", "-prefix", metavar="pf", type=str, help="prefix for the wandb run name", default="to_delete")
 pre_parser.add_argument("-seed", type=int, help="seed for random behavior", default=0)
@@ -29,11 +32,25 @@ pre_parser.add_argument("-gauss_iters", type=int, help="number of training itera
 pre_parser.add_argument("-wandb", type=int, help="whether we track with wandb", default=0)
 pre_parser.add_argument("-train", type=int, help="whether we train or look for a saved model", default=1)                   
 pre_parser.add_argument("-v", type=int, help="verbosity", default=0)                        
-pre_parser.add_argument("-data_path", type=str, help="path pointing towards the usable data set", default="MAD-Sim_3dgs/")                        
+pre_parser.add_argument(
+    "-data_path", type=str, default=None,
+    help="optional override for the MAD-Sim_3dgs root; default: $SPLATPOSE_ROOT/data/MAD-Sim_3dgs",
+)
+pre_parser.add_argument(
+    "-run_name", type=str, default=None,
+    help="shared splat run name; default: <prefix>_s<seed>",
+)                        
 
 lego_args = pre_parser.parse_args()
 
-data_base_dir = lego_args.data_path
+if lego_args.c not in paths.CLASSES:
+    raise ValueError(
+        f"Classe non prevista dal contratto dati: {lego_args.c}. "
+        f"Classi ammesse: {', '.join(paths.CLASSES)}"
+    )
+
+data_base_dir = paths.mad_3dgs_dir() if lego_args.data_path is None else Path(lego_args.data_path).expanduser()
+run_name = lego_args.run_name or f"{lego_args.p}_s{lego_args.seed}"
 
 config = {
     "k" : lego_args.k,
@@ -43,7 +60,8 @@ config = {
     "prefix" : lego_args.p,
     "wandb" : lego_args.wandb,
     "train" : lego_args.train,
-    "data_dir" : data_base_dir,
+    "data_dir" : str(data_base_dir),
+    "run_name": run_name,
     "verbose" : lego_args.v != 0
 }
 
@@ -51,10 +69,20 @@ projectname = config["prefix"]
 if config["wandb"] != 0:
     run = wandb.init(project=projectname, config=config, name=f"{config['prefix']}_{config['classname']}")
 
-data_path = os.path.join(data_base_dir, config["classname"])
-result_dir = os.path.join(data_base_dir, f"results_{config['prefix']}_{config['seed']}", config["classname"])
-print("saving model to: ", result_dir)
-os.makedirs(result_dir, exist_ok=True)
+data_path = data_base_dir / config["classname"]
+result_dir = paths.splat_dir(run_name, config["classname"])
+config["model_dir"] = str(result_dir)
+
+if not data_path.is_dir():
+    raise FileNotFoundError(
+        f"Dataset MAD-Sim_3dgs per {config['classname']} non trovato: {data_path}. "
+        "Verificare il caricamento su SPLATPOSE_ROOT oppure passare -data_path."
+    )
+
+print("Dataset 3DGS:", data_path)
+print("Run:", run_name)
+print("Splat output:", result_dir)
+result_dir.mkdir(parents=True, exist_ok=True)
 
 if config["train"] != 0:
     start = torch.cuda.Event(enable_timing=True)
@@ -62,7 +90,7 @@ if config["train"] != 0:
     start.record()
     
     # Set up command line argument parser
-    training_args = ["-w", "--eval", "-s", data_path, "-m", result_dir, "--iterations", str(config["3dgs_iters"]), "--sh_degree", "0"]
+    training_args = ["-w", "--eval", "-s", str(data_path), "-m", str(result_dir), "--iterations", str(config["3dgs_iters"]), "--sh_degree", "0"]
     print("training args: ", training_args)
     parser = ArgumentParser(description="3DGS Training script parameters")
     lp = ModelParams(parser)
@@ -111,7 +139,8 @@ from aupro import calculate_au_pro_au_roc
 test_images, reference_images, all_labels, gt_masks, times = main_pose_estimation(cur_class=config["classname"],
                                                                                   model_dir_location=result_dir,
                                                                                   k=config["k"], verbose=config["verbose"],
-                                                                                  data_dir=None)
+                                                                                  data_dir=paths.mad_dir(),
+                                                                                  iteration=config["3dgs_iters"])
 
 if config["wandb"] != 0:
     my_data = [[i, times[i]] for i in range(len(times))]

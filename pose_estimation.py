@@ -1,4 +1,7 @@
 import os
+from pathlib import Path
+
+from common import paths
 
 from gaussian_splatting.utils.loss_utils import l1_loss, ssim
 from gaussian_splatting.gaussian_renderer import render
@@ -17,17 +20,22 @@ classnames = ["01Gorilla", "02Unicorn", "03Mallard", "04Turtle", "05Whale", "06B
               "09Swan", "10Sheep", "11Pig", "12Zalika", "13Pheonix", "14Elephant", "15Parrot", "16Cat", "17Scorpion",
               "18Obesobeso", "19Bear", "20Puppy"]
 
-def main_pose_estimation(cur_class, model_dir_location, k=150, verbose=False, data_dir=None):
+def main_pose_estimation(cur_class, model_dir_location, k=150, verbose=False, data_dir=None, iteration=30000):
     
-    model_dir = model_dir_location
-    data_dir = "MAD-Sim/" if data_dir is None else data_dir
-    trainset = DefectDataset(data_dir, cur_class, "train", True, True)
+    model_dir = str(model_dir_location)
+    data_dir = paths.mad_dir() if data_dir is None else Path(data_dir).expanduser()
+    if not (data_dir / cur_class).is_dir():
+        raise FileNotFoundError(f"Dataset MAD-Sim per {cur_class} non trovato: {data_dir / cur_class}")
+    splat_file = Path(model_dir) / "point_cloud" / f"iteration_{iteration}" / "point_cloud.ply"
+    if not splat_file.is_file():
+        raise FileNotFoundError(f"Splat non trovato: {splat_file}")
+    trainset = DefectDataset(str(data_dir), cur_class, "train", True, True)
 
     train_imgs = torch.cat([a[0][None,...] for a in trainset], dim=0)
     train_poses = np.concatenate([np.array(a["transform_matrix"])[None,...] for a in trainset.camera_transforms["frames"]])
     train_imgs = torch.movedim(torch.nn.functional.interpolate(train_imgs, (400,400)), 1, 3).numpy()
     
-    testset = DefectDataset(data_dir, cur_class, "test", True, True)
+    testset = DefectDataset(str(data_dir), cur_class, "test", True, True)
     camera_angle_x = trainset.camera_angle
 
     # Set up command line argument parser
@@ -90,10 +98,7 @@ def main_pose_estimation(cur_class, model_dir_location, k=150, verbose=False, da
         optimizer = torch.optim.Adam(cam_transf.parameters(), lr=0.001, betas=(0.9, 0.999))
         
         gaussians = DiffGaussianModel(dataset.sh_degree, c2w_init, cam_transf)
-        gaussians.load_ply(os.path.join(model_dir,
-                                        "point_cloud",
-                                        "iteration_" + str(30000),
-                                        "point_cloud.ply"))
+        gaussians.load_ply(str(splat_file))
         init_image = None
 
         for iters in range(k):
@@ -152,26 +157,33 @@ def main_pose_estimation(cur_class, model_dir_location, k=150, verbose=False, da
     return normal_images, reference_images, all_labels, gt_masks, times
  
  
-def evaluate_pose_estimation(cur_class, model_dir_location, k=150, verbose=False):
+def evaluate_pose_estimation(cur_class, model_dir_location, k=150, verbose=False, data_dir=None, iteration=30000):
     
-    model_dir = model_dir_location
+    model_dir = str(model_dir_location)
     
     from utils_pose_est import DatasetPose, pose_retrieval_loftr, camera_transf, matrix_to_quaternion
     import numpy as np
     import wandb
 
     
-    if cur_class in classnames:
-        data_dir = "MAD-Sim_Subsets/0.8_0/"
+    if data_dir is None:
+        data_dir = paths.mad_subsets_dir() / "0.5_0" / "pose" if cur_class in paths.CLASSES else Path("nerf_synthetic")
     else:
-        data_dir = "nerf_synthetic/"
-    
-    trainset = DatasetPose(data_dir, cur_class, "train", True)
+        data_dir = Path(data_dir).expanduser()
+
+    if not (data_dir / cur_class).is_dir():
+        raise FileNotFoundError(f"Dataset pose per {cur_class} non trovato: {data_dir / cur_class}")
+
+    splat_file = Path(model_dir) / "point_cloud" / f"iteration_{iteration}" / "point_cloud.ply"
+    if not splat_file.is_file():
+        raise FileNotFoundError(f"Splat non trovato: {splat_file}")
+
+    trainset = DatasetPose(str(data_dir), cur_class, "train", True)
     train_imgs = torch.cat([a[0][None,...] for a in trainset], dim=0)
     train_poses = np.concatenate([np.array(a["transform_matrix"])[None,...] for a in trainset.camera_transforms["frames"]])
     train_imgs = torch.movedim(torch.nn.functional.interpolate(train_imgs, (400,400)), 1, 3).numpy()
     
-    testset = DatasetPose(data_dir, cur_class, "test", True)    
+    testset = DatasetPose(str(data_dir), cur_class, "test", True)    
     
     camera_angle_x = trainset.camera_angle
 
@@ -235,10 +247,7 @@ def evaluate_pose_estimation(cur_class, model_dir_location, k=150, verbose=False
         cam_transf = camera_transf().to("cuda")
         cam_transf.train()
         gaussians = DiffGaussianModel(dataset.sh_degree, c2w_init, cam_transf)
-        gaussians.load_ply(os.path.join(model_dir,
-                                        "point_cloud",
-                                        "iteration_" + str(30000),
-                                        "point_cloud.ply"))
+        gaussians.load_ply(str(splat_file))
         optimizer = torch.optim.Adam(cam_transf.parameters(), lr=0.001, betas=(0.9, 0.999))
         init_image = None
         

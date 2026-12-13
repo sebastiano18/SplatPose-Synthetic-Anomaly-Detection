@@ -3,12 +3,15 @@ import torch.nn.functional as F
 import numpy as np
 import json
 import os
+from pathlib import Path
 from torchvision import transforms
 from torch.utils.data import Dataset
 from PIL import Image
 from scipy.ndimage.morphology import binary_dilation, binary_opening
 from copy import deepcopy
 from PAD_utils.loftr import LoFTR, default_cfg
+
+from common import paths
 import cv2
 
 dilate_size = 8
@@ -405,14 +408,22 @@ def update_config(config):
     return config
 
 
-def pose_retrieval_loftr(imgs,obs_img,poses):
+def pose_retrieval_loftr(imgs, obs_img, poses, checkpoint_path=None):
+    """Retrieve the closest training pose with LoFTR using the shared checkpoint."""
+    checkpoint_path = paths.loftr_checkpoint() if checkpoint_path is None else Path(checkpoint_path).expanduser()
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(
+            f"Checkpoint LoFTR non trovato: {checkpoint_path}. "
+            "Caricare indoor_ds_new.ckpt in data/loftr/ oppure passare checkpoint_path."
+        )
+
     # The default config uses dual-softmax.
     # The outdoor and indoor models share the same config.
     # You can change the default values like thr and coarse_match_type.
     _default_cfg = deepcopy(default_cfg)
     _default_cfg['coarse']['temp_bug_fix'] = True  # set to False when using the old ckpt
     matcher = LoFTR(config=_default_cfg)
-    matcher.load_state_dict(torch.load("PAD_utils/model/indoor_ds_new.ckpt")['state_dict'])
+    matcher.load_state_dict(torch.load(str(checkpoint_path), map_location="cpu")["state_dict"])
     matcher = matcher.eval().cuda()
     if obs_img.shape[-1] == 3:
         query_img = cv2.cvtColor(obs_img, cv2.COLOR_RGB2GRAY)
@@ -625,7 +636,7 @@ class DatasetPose(Dataset):
                 continue
             self.images.append(i_path)
             self.labels.append(0)
-        self.images.sort(key=lambda x:int(x.split("_")[-1].split(".")[0]))
+        self.images.sort(key=lambda x: int(os.path.splitext(os.path.basename(x))[0]))
         if self.width is None:
             with Image.open(os.path.join(self.images[0])) as img:
                 self.width, self.height = img.size
