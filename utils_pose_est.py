@@ -408,8 +408,8 @@ def update_config(config):
     return config
 
 
-def pose_retrieval_loftr(imgs, obs_img, poses, checkpoint_path=None):
-    """Retrieve the closest training pose with LoFTR using the shared checkpoint."""
+def load_loftr_matcher(checkpoint_path=None):
+    """Load LoFTR once and reuse it across query images."""
     checkpoint_path = paths.loftr_checkpoint() if checkpoint_path is None else Path(checkpoint_path).expanduser()
     if not checkpoint_path.is_file():
         raise FileNotFoundError(
@@ -417,14 +417,18 @@ def pose_retrieval_loftr(imgs, obs_img, poses, checkpoint_path=None):
             "Caricare indoor_ds_new.ckpt in data/loftr/ oppure passare checkpoint_path."
         )
 
-    # The default config uses dual-softmax.
-    # The outdoor and indoor models share the same config.
-    # You can change the default values like thr and coarse_match_type.
+    # The indoor checkpoint requires this dual-softmax compatibility setting.
     _default_cfg = deepcopy(default_cfg)
-    _default_cfg['coarse']['temp_bug_fix'] = True  # set to False when using the old ckpt
+    _default_cfg['coarse']['temp_bug_fix'] = True
     matcher = LoFTR(config=_default_cfg)
     matcher.load_state_dict(torch.load(str(checkpoint_path), map_location="cpu")["state_dict"])
-    matcher = matcher.eval().cuda()
+    return matcher.eval().cuda()
+
+
+def pose_retrieval_loftr(imgs, obs_img, poses, checkpoint_path=None, matcher=None):
+    """Retrieve the closest training pose, optionally reusing a loaded matcher."""
+    if matcher is None:
+        matcher = load_loftr_matcher(checkpoint_path)
     if obs_img.shape[-1] == 3:
         query_img = cv2.cvtColor(obs_img, cv2.COLOR_RGB2GRAY)
     img0 = torch.from_numpy(query_img)[None][None].cuda() / 255.
@@ -636,7 +640,7 @@ class DatasetPose(Dataset):
                 continue
             self.images.append(i_path)
             self.labels.append(0)
-        self.images.sort(key=lambda x: int(os.path.splitext(os.path.basename(x))[0]))
+        self.images.sort(key=lambda x: int(os.path.splitext(os.path.basename(x))[0].rsplit('_', 1)[-1]))
         if self.width is None:
             with Image.open(os.path.join(self.images[0])) as img:
                 self.width, self.height = img.size

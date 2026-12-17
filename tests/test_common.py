@@ -210,3 +210,98 @@ def test_results_csv(tmp_path):
     append_results(path, "02Unicorn", "default", "", 0, {"image_auroc": 0.9, "pixel_auroc": 0.99})
     append_results(path, "03Mallard", "default", "", 0, {"image_auroc": 0.8, "pixel_auroc": 0.98})
     assert len(read_results(path)) == 2
+
+
+# ---------------------------------------------------------- metadata validation ----
+
+def test_validate_meta_accepts_matching_config(tmp_path):
+    io.write_meta(tmp_path, run="default_s0", seed=0)
+    meta = io.validate_meta(tmp_path, {"run": "default_s0", "seed": 0})
+    assert meta["run"] == "default_s0"
+    assert meta["seed"] == 0
+
+
+def test_validate_meta_rejects_mismatched_config(tmp_path):
+    io.write_meta(tmp_path, run="default_s0", seed=0)
+    with pytest.raises(RuntimeError, match="Configurazione diversa"):
+        io.validate_meta(tmp_path, {"run": "default_s0", "seed": 1})
+
+
+def test_validate_meta_rejects_corrupt_json(tmp_path):
+    (tmp_path / "meta.json").write_text("{invalid", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Metadati non leggibili"):
+        io.validate_meta(tmp_path, {"seed": 0})
+
+
+def test_validate_meta_returns_none_when_missing(tmp_path):
+    assert io.validate_meta(tmp_path, {"seed": 0}) is None
+
+
+def test_validate_meta_rejects_non_object_json(tmp_path):
+    (tmp_path / "meta.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Metadati non validi"):
+        io.validate_meta(tmp_path, {"seed": 0})
+
+# ---------------------------------------------------------- pose cache validation ----
+
+def _write_pose_cache(cache_path, **overrides):
+    values = {
+        "coarse_pose": np.eye(4, dtype=np.float64),
+        "est_pose": np.eye(4, dtype=np.float64),
+        "coarse_ms": np.asarray(12.5),
+        "refinement_ms": np.asarray(34.5),
+    }
+    values.update(overrides)
+    np.savez(cache_path, **values)
+
+
+def _write_pose_reference(ref_path, size=(io.STORE_SIZE, io.STORE_SIZE)):
+    Image.new("RGB", size, (255, 255, 255)).save(ref_path, format="PNG")
+
+
+def test_validate_pose_cache_accepts_valid_pair(tmp_path):
+    cache = tmp_path / "pose.npz"
+    ref = tmp_path / "ref.png"
+    _write_pose_cache(cache)
+    _write_pose_reference(ref)
+    assert io.validate_pose_cache(cache, ref)
+
+
+def test_validate_pose_cache_rejects_missing_key(tmp_path):
+    cache = tmp_path / "pose.npz"
+    ref = tmp_path / "ref.png"
+    _write_pose_cache(cache, est_pose=None)
+    _write_pose_reference(ref)
+    assert not io.validate_pose_cache(cache, ref)
+
+
+def test_validate_pose_cache_rejects_invalid_pose(tmp_path):
+    cache = tmp_path / "pose.npz"
+    ref = tmp_path / "ref.png"
+    _write_pose_cache(cache, est_pose=np.eye(3))
+    _write_pose_reference(ref)
+    assert not io.validate_pose_cache(cache, ref)
+
+
+def test_validate_pose_cache_rejects_negative_time(tmp_path):
+    cache = tmp_path / "pose.npz"
+    ref = tmp_path / "ref.png"
+    _write_pose_cache(cache, coarse_ms=np.asarray(-1.0))
+    _write_pose_reference(ref)
+    assert not io.validate_pose_cache(cache, ref)
+
+
+def test_validate_pose_cache_rejects_corrupt_npz(tmp_path):
+    cache = tmp_path / "pose.npz"
+    ref = tmp_path / "ref.png"
+    cache.write_bytes(b"not a valid npz archive")
+    _write_pose_reference(ref)
+    assert not io.validate_pose_cache(cache, ref)
+
+
+def test_validate_pose_cache_rejects_wrong_reference_size(tmp_path):
+    cache = tmp_path / "pose.npz"
+    ref = tmp_path / "ref.png"
+    _write_pose_cache(cache)
+    _write_pose_reference(ref, size=(200, 200))
+    assert not io.validate_pose_cache(cache, ref)

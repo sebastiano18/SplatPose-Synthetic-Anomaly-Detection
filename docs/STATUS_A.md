@@ -355,3 +355,207 @@ Non è stato ancora avviato alcun training né alcuna valutazione end-to-end. Pr
 - Totale: 946 immagini anomale controllate, 0 maschere mancanti.
 
 **Esito:** copertura e naming delle maschere ground truth verificati per tutte le immagini anomale di test delle quattro classi. Il controllo è strutturale (esistenza dei file), non una validazione del contenuto/pixel delle maschere. Nessun file è stato modificato e nessun training è stato avviato.
+
+
+### Preparazione del run WSL su RTX 5070 Ti — 11 dicembre 2026
+
+- Predisposto il checkout WSL Ubuntu 22.04 sul branch `a/A1-colab-environment`, HEAD `726690b`; le modifiche locali non sono state committate né inviate.
+- Ambiente verificato: Python 3.10, PyTorch 2.7.0+cu128, CUDA disponibile sulla NVIDIA GeForce RTX 5070 Ti (compute capability 12.0). I smoke test CUDA di `simple-knn` e `diff-gaussian-rasterization` erano già riusciti.
+- Caricati su CUDA il checkpoint LoFTR e il backbone PAD EfficientNet-B4. Eseguito un forward PAD con input sintetico 224×224; le quattro feature map hanno shape attese e valori finiti. I pesi EfficientNet mancanti nella cache WSL sono stati scaricati dal repository pubblico upstream (74,4 MB); non è stato acquistato alcun servizio.
+- Generati `results/test_index/<classe>.csv` per tutte le quattro classi: 242 righe per 02Unicorn, 237 per 03Mallard, 230 per 07Owl e 343 per 16Cat. Verificata la corrispondenza fra percorsi e label binarie dell'indice e il loader MAD-Sim; maschere mancanti: 0.
+- Verificati per ogni classe i file `transforms_train.json` e `transforms_test.json`; le cartelle di output previste per `default_s0` risultano libere.
+- Preparata la pipeline A3 con checkpoint riprendibili, indice test verificato al resume, cache per posa completata, LoFTR caricato una volta per run, pose coarse/final, riferimenti 400×400, mappe grezze 224×224 float16, metriche condivise e tempi. Il render salvato viene ricalcolato dopo l'ultimo passo di raffinamento per corrispondere alla posa finale.
+- Verifiche non di training superate: parsing sintattico dei tre file modificati, `train_and_render.py --help`, `pip check` e `git diff --check`.
+
+**Limiti e stato:** non è ancora stato eseguito un run end-to-end con training 3DGS, stima pose e valutazione; il codice A3 rimane una modifica locale non committata. I dati e i risultati del run saranno locali sotto `SPLATPOSE_ROOT=/home/dragonlif3/SplatPose_local`: il remote rclone attualmente autenticato ha scope `drive.readonly`, quindi gli artefatti non si sincronizzeranno automaticamente sul Drive condiviso. Nessun training è stato avviato.
+
+**Prossimi passi:** decidere come trasferire in modo affidabile gli artefatti locali sul Drive condiviso (ri-autorizzare rclone con permesso di scrittura oppure copiarli manualmente dopo il run), poi effettuare una revisione finale del comando e avviare il primo training su una classe. Conservare checkpoint e nome run univoco per poter riprendere un'interruzione.
+
+
+### Rclone con accesso in scrittura su Drive — 11 dicembre 2026
+
+- Creato un nuovo client OAuth desktop e aggiornato in modo silenzioso il remote locale `splatdrive`; il file JSON scaricato è rimasto sul PC e nessuna credenziale è stata aggiunta al repository o ai documenti.
+- Rinnovata l'autorizzazione Google con scope `drive`. Verificati la quota del Drive (400 GiB totali, 373,106 GiB liberi) e l'accesso alla struttura `SplatPose_shared/{data,detector,runs,splats,synthetic}`.
+- Rimosso dalla Google Auth Platform il vecchio client OAuth `rclone-splatdrive`; il nuovo client `rclone-splatdrive-20261211` resta attivo.
+
+**Stato:** accesso Drive e permessi configurati. Non è stato ancora caricato un file di prova né trasferito alcun artefatto; il primo upload sarà quello concordato per la run. Training non avviato.
+
+---
+
+## Primo esperimento completato su 02Unicorn — 15 dicembre 2026
+
+### Ambiente WSL e verifiche del codice
+
+- Ambiente: WSL Ubuntu 22.04, NVIDIA GeForce RTX 5070 Ti, PyTorch 2.7.0+cu128.
+- Branch: `a/A1-colab-environment`, HEAD `726690b`.
+- Verificato il caricamento del checkpoint 3DGS esistente su GPU: 70.914 Gaussiane.
+- Verificato il caricamento del modello PAD EfficientNet-B4 e delle estensioni CUDA.
+- Implementata la validazione dei metadati delle run, per impedire il riutilizzo di output con configurazioni incompatibili.
+- Implementata la validazione delle cache pose, controllando struttura, valori numerici, tempi e immagini di riferimento.
+- Aggiunti test automatici per i nuovi controlli.
+- Suite pytest completata: **29 test superati**.
+
+### Provenienza e configurazione dell'esperimento
+
+- Classe: `02Unicorn`.
+- Run: `a1_02unicorn_30k_uint8_wsl_pose`.
+- Training 3DGS: checkpoint preesistente, addestrato su Google Colab.
+- Iterazioni 3DGS: 30.000.
+- Seed: 0.
+- Parametro K: 175.
+- Viste di training: 210.
+- Dataset 3DGS: `MAD-Sim_3dgs/02Unicorn`.
+- Dataset di valutazione: `MAD-Sim`.
+- Immagini di test elaborate: 242.
+
+Il checkpoint riutilizzato è:
+`splats/a1_02unicorn_30k_uint8_s0/02Unicorn/point_cloud/iteration_30000/point_cloud.ply`.
+
+La pose estimation e l'anomaly scoring sono stati eseguiti localmente in WSL. Non è stato ripetuto il training 3DGS.
+
+### Pose estimation
+
+- Elaborate tutte le 242 immagini di test.
+- Completata la stima delle pose coarse e refined.
+- Salvate le pose e i relativi tempi per immagine.
+- Salvate 242 immagini di riferimento e 242 cache pose.
+- Durata cumulativa coarse estimation: circa 1.530,75 secondi.
+- Durata cumulativa refinement: circa 941,08 secondi.
+- Tempo complessivo delle due fasi: circa 2.471,83 secondi (41 minuti e 12 secondi).
+
+### Anomaly scoring e metriche
+
+Completato lo scoring di tutte le 242 immagini.
+
+- Tempo medio di scoring: circa 48,56 ms per immagine.
+- Tempo complessivo stimato: circa 11,75 secondi.
+- Generate e salvate le anomaly map con shape `(242, 224, 224)` e dtype `float16`.
+- Le mappe sono state verificate: tutti i valori sono finiti.
+
+Risultati complessivi:
+
+| Metrica | Risultato |
+|---|---:|
+| Image AUROC | 99,08% |
+| Pixel AUROC | 99,59% |
+| AUPRO | 95,51% |
+
+Risultati per categoria:
+
+| Categoria | Immagini | Image AUROC | Pixel AUROC |
+|---|---:|---:|---:|
+| Burrs | 75 | 97,18% | 99,52% |
+| Missing | 152 | 100,00% | 99,52% |
+| Stains | 55 | 98,57% | 99,91% |
+
+L'indice comprende 242 immagini: 132 Missing, 55 Burrs, 35 Stains e 20 good. Le 20 immagini good non hanno una maschera ground truth, come previsto; non risultano maschere mancanti per le immagini anomale.
+
+### Artefatti salvati
+
+Cartella della run:
+`$SPLATPOSE_ROOT/runs/a1_02unicorn_30k_uint8_wsl_pose/02Unicorn/`
+
+Sono stati salvati:
+
+- `meta.json`: configurazione e provenienza della run.
+- `metrics.json`: metriche complessive e per categoria.
+- `times.json`: tempi di pose estimation e anomaly scoring.
+- `coarse_poses.npy` e `est_poses.npy`: pose stimate.
+- `coarse_ms.npy` e `refinement_ms.npy`: tempi per immagine.
+- `anomaly_maps.npy`: mappe di anomalia.
+- `refs/`: immagini di riferimento.
+- `pose_cache/`: cache delle pose.
+
+Sono inoltre disponibili i log delle due fasi:
+- `runs/a1_02unicorn_30k_uint8_wsl_pose.log`
+- `runs/a1_02unicorn_30k_uint8_wsl_pose_scoring.log`
+
+Registrato il risultato in:
+`results/p1_reproduction.csv`.
+
+### Stato attuale e prossimi passi
+
+**Completato:**
+- Setup e verifiche dell'ambiente WSL.
+- Validazione dei metadati e delle cache pose.
+- 29 test automatici superati.
+- Riutilizzo del checkpoint 3DGS Colab.
+- Pose estimation su tutte le 242 immagini.
+- Anomaly scoring su tutte le 242 immagini.
+- Salvataggio di metriche, tempi e artefatti.
+- Registrazione dei risultati nel CSV di riproduzione.
+
+**Da fare:**
+1. Aggiornare e verificare la documentazione del progetto.
+2. Preparare il trasferimento degli artefatti sul Drive condiviso, verificando l'integrità dei file.
+3. Valutare la ripetizione dell'esperimento sulle altre tre classi: `03Mallard`, `07Owl` e `16Cat`.
+4. Confrontare i risultati con i riferimenti sperimentali del progetto.
+5. Eseguire la revisione finale delle modifiche locali prima di proporre un commit.
+
+**Nota metodologica:** questo risultato documenta il riutilizzo di un checkpoint 3DGS addestrato su Colab, seguito da pose estimation e anomaly scoring in WSL. Non va descritto come un nuovo training 3DGS eseguito su WSL né come una riproduzione completa dell'intero esperimento in un'unica sessione.
+
+Gli artefatti sono attualmente salvati nella root locale WSL (`SPLATPOSE_ROOT`). Il loro trasferimento sul Drive condiviso deve ancora essere verificato.
+
+---
+
+## 16 dicembre 2026 – Completamento delle quattro pipeline
+
+### Stato degli esperimenti
+
+Sono state completate le pipeline per tutte e quattro le classi:
+
+| Classe | Run | Training 3DGS | Image AUROC | Pixel AUROC | AUPRO | Immagini |
+|---|---|---|---:|---:|---:|---:|
+| 02Unicorn | `a1_02unicorn_30k_uint8_wsl_pose` | Checkpoint Colab riutilizzato | 99,08% | 99,59% | 95,51% | 242 |
+| 03Mallard | `a1_03mallard_30k_uint8_s0` | 30k WSL | 98,02% | 99,71% | 97,06% | 237 |
+| 07Owl | `a1_07owl_30k_uint8_s0` | 30k WSL | 87,55% | 99,21% | 94,46% | 230 |
+| 16Cat | `a1_16cat_30k_uint8_s0` | 30k WSL | 81,02% | 99,13% | 94,16% | 343 |
+
+### Configurazione sperimentale
+
+Per tutte le classi:
+- Iterazioni 3DGS: 30.000.
+- Seed: 0.
+- SH degree: 0.
+- Pose refinement K: 175.
+- Viste di training: 210.
+- Anomaly scoring e valutazione eseguiti localmente in WSL.
+
+**Nota sulla provenienza:** per 02Unicorn è stato riutilizzato un checkpoint precedentemente addestrato su Google Colab. Per 03Mallard, 07Owl e 16Cat il training 3DGS è stato eseguito in WSL.
+
+### Tempi delle ultime tre pipeline
+
+| Classe | Training 3DGS | Pose estimation |
+|---|---:|---:|
+| 03Mallard | 259,56 s | 40 min 5 s |
+| 07Owl | circa 252 s | 40 min 40 s |
+| 16Cat | circa 267 s | 67 min 12 s |
+
+### Verifica degli artefatti
+
+Tutte e quattro le run riportano `status: complete` nei rispettivi metadata.
+
+Per 02Unicorn le metriche complete sono disponibili in `metrics.json`; per le altre tre classi sono presenti anche direttamente in `meta.json`.
+
+Il file `results/p1_reproduction.csv` contiene quattro righe, una per classe, senza duplicati.
+
+### Stato aggiornato del progetto
+
+**Completato:**
+- Setup e validazione dell'ambiente WSL.
+- Protezione degli output e gestione dei checkpoint.
+- Quattro pipeline sperimentali completate.
+- Training 3DGS per tre classi e riutilizzo del checkpoint per Unicorn.
+- Pose estimation su tutte le immagini di test.
+- Anomaly scoring e valutazione per tutte le classi.
+- Salvataggio di metriche, tempi e artefatti.
+- Registrazione dei quattro risultati in `results/p1_reproduction.csv`.
+
+**Ancora da fare:**
+1. Verificare e completare il backup degli artefatti su Google Drive condiviso.
+2. Recuperare e confrontare i riferimenti sperimentali originali.
+3. Consolidare il confronto dei risultati, anche per categoria di anomalia.
+4. Completare i test e la revisione finale delle modifiche Git.
+5. Preparare commit e push, previa approvazione.
+
+**Conclusione:** le quattro pipeline sono state completate con successo. Il Pixel AUROC supera il 99% su tutte le classi, mentre l'Image AUROC mostra una maggiore variabilità, soprattutto per Owl e Cat.
