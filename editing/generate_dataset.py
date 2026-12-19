@@ -124,8 +124,12 @@ def render_rgb(model, c2w_blender, pipeline, background, width=io.STORE_SIZE, fo
     from gaussian_splatting.gaussian_renderer import render
     from gaussian_splatting.scene.cameras import Camera
     c2w = poses.blender_to_opencv(c2w_blender)
+    rotation = c2w[:3, :3]
+    # Camera expects the c2w rotation and the world-to-camera translation.
+    # The pose stores a camera center, so convert C to t = -R.T @ C.
+    translation = -rotation.T @ c2w[:3, 3]
     image = torch.ones((3, width, width), device="cuda", dtype=torch.float32)
-    camera = Camera(colmap_id=0, R=c2w[:3, :3], T=c2w[:3, 3], FoVx=fov, FoVy=fov,
+    camera = Camera(colmap_id=0, R=rotation, T=translation, FoVx=fov, FoVy=fov,
                     image=image, gt_alpha_mask=None, image_name="synthetic", uid=0)
     with torch.no_grad():
         result = render(camera, model, pipeline, background)
@@ -136,8 +140,10 @@ def render_mask(model, c2w, record, pipeline, background, width=io.STORE_SIZE, f
     from gaussian_splatting.gaussian_renderer import render
     from gaussian_splatting.scene.cameras import Camera
     c2w_cv = poses.blender_to_opencv(c2w)
+    rotation = c2w_cv[:3, :3]
+    translation = -rotation.T @ c2w_cv[:3, 3]
     image = torch.zeros((3, width, width), device="cuda", dtype=torch.float32)
-    camera = Camera(colmap_id=0, R=c2w_cv[:3, :3], T=c2w_cv[:3, 3], FoVx=fov, FoVy=fov,
+    camera = Camera(colmap_id=0, R=rotation, T=translation, FoVx=fov, FoVy=fov,
                     image=image, gt_alpha_mask=None, image_name="mask", uid=0)
     with torch.no_grad():
         result = render(camera, model, pipeline, background, override_color=mask_colors(model, record))
