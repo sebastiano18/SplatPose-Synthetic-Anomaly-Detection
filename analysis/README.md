@@ -37,4 +37,4 @@ Da Python (notebook): `visualize.plot_run(classe, maps_path, mad_root, refs_dir,
 - `results/p1/reproduction.csv`: `setting = default`, `value` vuoto.
 - `results/p1/ablation.csv`: `setting` ∈ `views`, `gs_iters`, `pose_steps`; `value` = valore provato (`210`, `3000`, `175`...). Il default (210 / 30000 / 175) è marcato nella tabella.
 - `results/p3/<metodo>.csv`: `setting = default`, un file per colonna della Tab. 2.
-- `refs/<n>.png`: `n` = riga del test index (0-based); sono accettati anche nomi con zeri iniziali.
+- `refs/<n:06d>.png`: `n` = riga del test index (0-based), ad es. `000012.png`; si leggono anche i nomi senza zeri.

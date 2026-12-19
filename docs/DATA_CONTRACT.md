@@ -88,12 +88,14 @@ runs/<run>/<classe>/
 ├── coarse_poses.npy         # (N, 4, 4) c2w Blender da LoFTR; riutilizzabili fra run con le stesse viste di training
 ├── est_poses.npy            # (N, 4, 4) c2w Blender equivalenti dopo k step di raffinamento
 ├── est_poses_k.npz          # opzionale: pose a step intermedi, chiavi "k25", "k100", "k175", "k300"
-├── refs/<n>.png             # render senza difetti alla posa stimata, 400×400, n = riga di test_index.csv
+├── refs/<n:06d>.png         # render senza difetti alla posa stimata, 400×400; n = riga 0-based di test_index.csv, zero-padded a 6 cifre
 ├── anomaly_maps.npy         # (N, 224, 224) float16, mappe GREZZE (§5)
 └── times.json               # ms per immagine: coarse, refinement, scoring
 ```
 
 Tutto è **allineato riga per riga** a `results/test_index/<classe>.csv` (vedi sotto).
+
+**Convenzione dei nomi dei render:** il numero è l'indice di riga **0-based** nel CSV (header escluso), formattato con sei cifre: `000000.png`, `000001.png`, …, `000012.png`. La stessa convenzione si applica ai file corrispondenti in `pose_cache/`.
 
 ### Indice del test set
 

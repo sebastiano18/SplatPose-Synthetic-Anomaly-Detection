@@ -3,7 +3,10 @@ import torch
 import torch.nn as nn
 
 from kornia.geometry.subpix import dsnt
-from kornia.geometry import create_meshgrid   # kornia.utils.grid no longer exists in recent versions
+try:
+    from kornia.utils import create_meshgrid
+except ImportError:  # Older Kornia releases expose it under ``utils.grid``.
+    from kornia.utils.grid import create_meshgrid
 
 
 class FineMatching(nn.Module):

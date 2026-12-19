@@ -119,7 +119,7 @@ def test_artifacts_follow_the_contract(shared):
         np.testing.assert_allclose(est, expected)
         np.testing.assert_allclose(np.load(out / "est_poses_k.npz")[f"k{k}"], est)
         assert io.load_maps(out / "anomaly_maps.npy")[:, 0, 0].tolist() == [1, 2, 3, 4, 5, 6]
-        assert Image.open(out / "refs" / "0.png").size == (400, 400)
+        assert Image.open(out / "refs" / "000000.png").size == (400, 400)
         meta = json.loads((out / "meta.json").read_text())
         assert (meta["run"], meta["k"], meta["iteration"], meta["n_views"], meta["seed"]) == (name, k, 30000, 5, 0)
         times = json.loads((out / "times.json").read_text())

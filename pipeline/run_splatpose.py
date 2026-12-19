@@ -71,7 +71,7 @@ def _atomic(path, write):
 def is_complete(run_dir, n):
     """True if all the artifacts of a run are there (meta.json is written last)."""
     run_dir = Path(run_dir)
-    return all((run_dir / f).is_file() for f in OUTPUTS) and all((run_dir / "refs" / f"{i}.png").is_file()
+    return all((run_dir / f).is_file() for f in OUTPUTS) and all((run_dir / "refs" / f"{i:06d}.png").is_file()
                                                                 for i in range(n))
 
 
@@ -239,7 +239,7 @@ def _run_image(i, image_path, c2w_coarse, refine, engine, k_values, seed, work, 
         maps.append(engine.score(test, _resize(ref, io.EVAL_SIZE)))
         score_ms.append(1000 * (time.perf_counter() - start))
         c2w.append(poses.splatpose_to_c2w(c2w_coarse, snap.R, snap.T))
-        io.save_image(paths.run_dir(names[snap.k], cls) / "refs" / f"{i}.png", ref)
+        io.save_image(paths.run_dir(names[snap.k], cls) / "refs" / f"{i:06d}.png", ref)
     # written last: this file marks the image as done
     _atomic(work / f"{i}.npz", lambda p: np.savez_compressed(
         p, c2w=np.stack(c2w), maps=np.stack(maps).astype(np.float32), refine_ms=[s.ms for s in snapshots],
