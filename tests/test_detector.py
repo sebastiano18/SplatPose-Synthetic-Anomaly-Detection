@@ -215,7 +215,7 @@ def _rows(path):
 
 
 def test_tab2_end_to_end_and_resumable(shared):
-    args = ["tab2", "--dataset", "synth_t", "--run", "r", "--classes", CLS, "--epochs", "2",
+    args = ["tab2", "--dataset", "synth_t", "--classes", CLS, "--epochs", "2",
             "--backbone", "tiny", "--num-workers", "0", "--batch-size", "4"]
     experiments.main(args)
     for mode in ("single", "two"):
@@ -252,3 +252,17 @@ def test_report_tables(shared):
     assert "Unicorn" in md and "97.9" in md
     assert "\\toprule" in report.table2(classes=(CLS,), fmt="latex")
     assert "Stains" in report.per_type_table("tab2.csv")
+
+
+def test_resolve_runs(shared):
+    assert experiments.resolve_runs("auto", [CLS]) == {CLS: "r"}            # the only runs/*/<CLS>/refs
+    assert experiments.resolve_runs("x", [CLS]) == {CLS: "x"}
+    assert experiments.resolve_runs(f"{CLS}=y,03Mallard=z", [CLS]) == {CLS: "y"}
+    with pytest.raises(SystemExit):
+        experiments.resolve_runs("03Mallard=z", [CLS])
+    (shared / "runs" / "r2" / CLS / "refs").mkdir(parents=True)                 # two candidates
+    with pytest.raises(SystemExit):
+        experiments.resolve_runs("auto", [CLS])
+    (shared / "runs" / "r3" / "03Mallard").mkdir(parents=True)                  # no refs: not a candidate
+    with pytest.raises(SystemExit):
+        experiments.resolve_runs("auto", ["03Mallard"])

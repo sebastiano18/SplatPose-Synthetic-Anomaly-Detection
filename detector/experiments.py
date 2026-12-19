@@ -1,11 +1,15 @@
 """Experiments of Part 3 (ROADMAP §5). Each one is resumable and skips what is done.
 
-    python -m detector.experiments tab2 --dataset synth_v1 --run default_s0
-    python -m detector.experiments twod --run default_s0          # 2D placeholder defects (D1)
-    python -m detector.experiments q1   --dataset synth_v1 --run default_s0
-    python -m detector.experiments q2   --dataset synth_v1 --run default_s0
-    python -m detector.experiments q3   --dataset synth_v1 --run default_s0
-    python -m detector.experiments q4   --dataset synth_v1 --run default_s0
+    python -m detector.experiments tab2 --dataset synth_v1
+    python -m detector.experiments twod                           # 2D placeholder defects (D1)
+    python -m detector.experiments q1   --dataset synth_v1
+    python -m detector.experiments q2   --dataset synth_v1
+    python -m detector.experiments q3   --dataset synth_v1
+    python -m detector.experiments q4   --dataset synth_v1
+
+``--run`` picks the SplatPose run giving the test references of each class: ``auto``
+(default: the only ``runs/*/<class>`` holding ``refs/``), one run name for every class,
+or a per-class map ``02Unicorn=a1_02unicorn_...,03Mallard=a1_03mallard_...``.
 
 Every trained head lives in ``$SPLATPOSE_ROOT/detector/<experiment>/`` (checkpoint,
 history, meta.json, and one ``<class>/anomaly_maps.npy`` per evaluated class); every
@@ -93,11 +97,31 @@ def train_placeholder(name, cfg: TrainConfig, train_classes, n_train=3000, n_val
     return exp_dir
 
 
-def _test(exp_dir, cls, run, mode, cache):
+def resolve_runs(spec, classes):
+    """{class: run} from --run: "auto", one run name, or "cls=run,cls=run"."""
+    if "=" in spec:
+        runs = dict(item.split("=", 1) for item in spec.split(",") if item)
+        missing = [c for c in classes if c not in runs]
+        if missing:
+            raise SystemExit(f"--run has no run for {missing}")
+        return {c: runs[c] for c in classes}
+    if spec != "auto":
+        return {c: spec for c in classes}
+    runs = {}
+    for c in classes:
+        found = sorted(d.parent.name for d in (paths.root() / "runs").glob(f"*/{c}") if (d / "refs").is_dir())
+        if len(found) != 1:
+            raise SystemExit(f"--run auto: {len(found)} runs with {c}/refs ({found}); "
+                             f"give them explicitly, e.g. --run {c}=<run>,...")
+        runs[c] = found[0]
+    return runs
+
+
+def _test(exp_dir, cls, runs, mode, cache):
     key = (cls, mode == "two")
     if key not in cache:
-        cache[key] = MADTestDataset(cls, run, need_ref=mode == "two")
-    return infer.run_test(exp_dir, cls, run, test_ds=cache[key])
+        cache[key] = MADTestDataset(cls, runs[cls], need_ref=mode == "two")
+    return infer.run_test(exp_dir, cls, runs[cls], test_ds=cache[key])
 
 
 def _name(*parts):
@@ -109,12 +133,12 @@ def _name(*parts):
 def tab2(args, cfg):
     cache = {}
     for cls in args.classes:
-        sp = infer.evaluate_splatpose(args.run, cls)
-        record_once("tab2.csv", cls, "splatpose", args.run, args.seed, sp)
+        sp = infer.evaluate_splatpose(args.runs[cls], cls)
+        record_once("tab2.csv", cls, "splatpose", args.runs[cls], args.seed, sp)
         for mode in args.modes:
             c = replace(cfg, mode=mode)
             exp = train_synthetic(_name(args.dataset, mode, cls, f"s{args.seed}"), c, args.dataset, [cls])
-            record_once("tab2.csv", cls, mode, args.dataset, args.seed, _test(exp, cls, args.run, mode, cache))
+            record_once("tab2.csv", cls, mode, args.dataset, args.seed, _test(exp, cls, args.runs, mode, cache))
 
 
 def twod(args, cfg):
@@ -124,7 +148,7 @@ def twod(args, cfg):
             exp = train_placeholder(_name("2d", mode, cls, f"s{args.seed}"), replace(cfg, mode=mode), [cls],
                                     args.n_2d, max(200, args.n_2d // 5))
             record_once("tab2.csv", cls, f"{mode}_2d", "placeholder2d", args.seed,
-                        _test(exp, cls, args.run, mode, cache))
+                        _test(exp, cls, args.runs, mode, cache))
 
 
 def q1(args, cfg):
@@ -147,7 +171,7 @@ def _by_types(args, cfg, csv_name, plans):
                 suffix = "" if value == "all" else value
                 exp = train_synthetic(_name(args.dataset, mode, cls, suffix, f"s{args.seed}"), c,
                                       args.dataset, [cls], edit_types=types)
-                record_once(csv_name, cls, mode, value, args.seed, _test(exp, cls, args.run, mode, cache))
+                record_once(csv_name, cls, mode, value, args.seed, _test(exp, cls, args.runs, mode, cache))
 
 
 def q3(args, cfg):
@@ -165,7 +189,7 @@ def q3(args, cfg):
                     continue
                 exp = train_synthetic(_name(args.dataset, mode, cls, f"n{n}", f"s{args.seed}"), c,
                                       args.dataset, [cls], max_views=n)
-                record_once("q3_size.csv", cls, mode, n, args.seed, _test(exp, cls, args.run, mode, cache))
+                record_once("q3_size.csv", cls, mode, n, args.seed, _test(exp, cls, args.runs, mode, cache))
 
 
 def q4(args, cfg):
@@ -178,13 +202,13 @@ def q4(args, cfg):
                                   args.dataset, [train_cls])
             for test_cls in args.classes:
                 record_once("q4_cross_object.csv", test_cls, mode, f"train={train_cls}", args.seed,
-                            _test(exp, test_cls, args.run, mode, cache))
+                            _test(exp, test_cls, args.runs, mode, cache))
         for test_cls in args.classes:            # leave one object out
             others = [x for x in args.classes if x != test_cls]
             exp = train_synthetic(_name(args.dataset, mode, f"without{test_cls}", f"s{args.seed}"), c,
                                   args.dataset, others)
             record_once("q4_cross_object.csv", test_cls, mode, "train=others", args.seed,
-                        _test(exp, test_cls, args.run, mode, cache))
+                        _test(exp, test_cls, args.runs, mode, cache))
 
 
 EXPERIMENTS = {"tab2": tab2, "twod": twod, "q1": q1, "q2": q2, "q3": q3, "q4": q4}
@@ -194,7 +218,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("experiment", choices=sorted(EXPERIMENTS))
     p.add_argument("--dataset", default="synth_v1", help="synthetic/<dataset> (with version)")
-    p.add_argument("--run", default="default_s0", help="SplatPose run giving the test references")
+    p.add_argument("--run", default="auto",
+                   help='SplatPose run(s) giving the test references: "auto", a name, or "cls=run,..."')
     p.add_argument("--classes", nargs="+", default=list(paths.CLASSES), choices=paths.CLASSES)
     p.add_argument("--modes", nargs="+", default=list(MODES), choices=MODES)
     p.add_argument("--seed", type=int, default=0)
@@ -206,6 +231,8 @@ def main(argv=None):
     p.add_argument("--sizes", nargs="+", type=int, default=[100, 300, 1000, 3000], help="q3")
     p.add_argument("--n-2d", type=int, default=3000, help="twod: 2D training samples per epoch")
     args = p.parse_args(argv)
+    args.runs = resolve_runs(args.run, args.classes)
+    print("SplatPose runs:", args.runs)
     cfg = TrainConfig(epochs=args.epochs, batch_size=args.batch_size, lr=args.lr, backbone=args.backbone,
                       num_workers=args.num_workers, seed=args.seed)
     EXPERIMENTS[args.experiment](args, cfg)

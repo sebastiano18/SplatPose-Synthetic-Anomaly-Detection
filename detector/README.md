@@ -59,18 +59,23 @@ Nei CSV, `setting@<tipo>` sono le metriche su immagini `good` + quel tipo reale 
 ## Comandi
 
 ```bash
-python -m detector.experiments twod --run default_s0                       # D1, baseline 2D
-python -m detector.experiments tab2 --dataset synth_v1 --run default_s0    # Tab. 2
-python -m detector.experiments q1   --dataset synth_v1 --run default_s0 --modes two
-python -m detector.experiments q2   --dataset synth_v1 --run default_s0 --modes two
-python -m detector.experiments q3   --dataset synth_v1 --run default_s0 --modes two
-python -m detector.experiments q4   --dataset synth_v1 --run default_s0 --modes two
+python -m detector.experiments twod                                # D1, baseline 2D
+python -m detector.experiments tab2 --dataset synth_v1             # Tab. 2
+python -m detector.experiments q1   --dataset synth_v1 --modes two
+python -m detector.experiments q2   --dataset synth_v1 --modes two
+python -m detector.experiments q3   --dataset synth_v1 --modes two
+python -m detector.experiments q4   --dataset synth_v1 --modes two
 ```
+
+`--run` sceglie il run di SplatPose che fornisce i `refs` del test. Ogni classe ha il suo run (es. `a1_03mallard_30k_uint8_s0`), quindi:
+- il default `auto` prende, per ogni classe, l'unico `runs/*/<classe>` che contiene `refs/`, e si ferma se ne trova più di uno;
+- altrimenti si passa una mappa: `--run 02Unicorn=a1_02unicorn_30k_uint8_wsl_pose,03Mallard=a1_03mallard_30k_uint8_s0,...`;
+- oppure un solo nome, se vale per tutte le classi.
 
 Ogni comando salta quello che è già fatto e riprende un training interrotto dall'ultima epoca finita.
 
 ## Dipendenze dagli altri
 
-- **A**: `runs/<run>/<classe>/refs/` (la two-stream) e `anomaly_maps.npy` (riga SplatPose della Tab. 2). I `refs` si leggono sia come `000012.png` (pipeline di A) sia come `12.png` (contratto §4).
+- **A**: `runs/<run>/<classe>/refs/`, un run per classe, (la two-stream) e `anomaly_maps.npy` (riga SplatPose della Tab. 2). I `refs` si leggono sia come `000012.png` (pipeline di A) sia come `12.png` (contratto §4).
 - **C**: `synthetic/<dataset>/<classe>/` con `image`, `ref`, `ref_jitter`, `mask`, `edit.json` (campo `defect_type`). Per Q3 basta **un** dataset grande: `--edits 52 --views 24` dà ≈ 3700 viste per classe, ≈ 3000 nello split di train; la curva si ottiene sottocampionando edit interi (la variante `sizes` del generatore non serve).
 - **B6** (DINOv2 nella testa): aggiungere un backbone in `model.build_backbone` che restituisca una lista di mappe di feature; il resto non cambia.
