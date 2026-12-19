@@ -101,7 +101,7 @@ def draw_boxes(ax, boxes, color):
 
 def ref_path(refs_dir, n):
     """refs/<n>.png with n the test-index row; zero-padded names are accepted too."""
-    for name in (f"{n}.png", f"{n:03d}.png", f"{n:04d}.png"):
+    for name in (f"{n}.png", f"{n:03d}.png", f"{n:04d}.png", f"{n:06d}.png"):
         p = Path(refs_dir) / name
         if p.exists():
             return p

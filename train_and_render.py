@@ -171,6 +171,8 @@ def _parse_args():
                         help="checkpoint locale della stessa run da cui riprendere")
     parser.add_argument("-resume", action="store_true",
                         help="consente di riprendere una run esistente e saltare gli artefatti pose gia salvati")
+    parser.add_argument("-only_train", action="store_true",
+                        help="si ferma dopo il training; pose e mappe si fanno poi con pipeline/")
     return parser.parse_args()
 
 
@@ -279,6 +281,10 @@ def main():
     else:
         print("Training 3DGS saltato; splat finale presente:", final_ply)
     _metadata(splat_dir, base_config, "training_complete", {"train_seconds": train_seconds})
+    if args.only_train:
+        _metadata(run_dir, base_config, "training_complete", {"train_seconds": train_seconds})
+        print("Splat:", splat_dir)
+        return
     _metadata(run_dir, base_config, "pose_running", {"train_seconds": train_seconds})
 
     result = main_pose_estimation(

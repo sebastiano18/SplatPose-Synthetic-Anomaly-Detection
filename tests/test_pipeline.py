@@ -185,6 +185,39 @@ def test_ablation_end_to_end(shared):
     assert "GS iterations: 30k (default)" in text and "Pose refinement steps: 175 (default)" in text
 
 
+def test_splats_and_coarse_poses_of_another_run(shared):
+    """Federico's runs: other names, and coarse poses to reuse instead of running LoFTR."""
+    ply = paths.splat_ply("a1_02unicorn_30k_uint8_s0", CLS)
+    ply.parent.mkdir(parents=True)
+    ply.write_bytes(b"x")
+    views = load_train_views(paths.mad_dir(), CLS)
+    theirs = paths.run_dir("a1_pose", CLS)
+    theirs.mkdir(parents=True)
+    np.save(theirs / "coarse_poses.npy", views.c2w[[4, 0, 1, 1, 2, 3]])
+    (theirs / "times.json").write_text(json.dumps({"coarse_ms": [10.0] * 6}))
+    engine = FakeEngine()
+    names = _run(shared, engine, splat_run="a1_02unicorn_30k_uint8_s0", run="default_s0", coarse_from="a1_pose",
+                 k_values=(100, 175))
+    assert names == {100: "k100_s0", 175: "default_s0"} and engine.coarse == 0 and engine.splats == [ply]
+    out = paths.run_dir("default_s0", CLS)
+    assert np.load(out / "coarse_poses.npy")[:, 0, 3].tolist() == [4, 0, 1, 1, 2, 3]
+    assert json.loads((out / "times.json").read_text())["coarse_ms"] == [10.0] * 6
+    assert "a1_02unicorn" in json.loads((out / "meta.json").read_text())["splat"]
+
+    np.save(theirs / "coarse_poses.npy", views.c2w[[4, 0, 1, 1, 2, 3]] + 0.1)      # not training poses
+    with pytest.raises(ValueError, match="other training views"):
+        _run(shared, FakeEngine(), run="other_s0", coarse_from="a1_pose")
+
+
+def test_missing_splats_are_found_before_starting(shared, capsys):
+    assert ablation.missing_splats([CLS], "default_s0") == []
+    paths.splat_ply("default_s0", CLS, 7000).unlink()
+    assert ablation.missing_splats([CLS], "default_s0", "pose_steps") == []
+    with pytest.raises(SystemExit):
+        ablation.main(["--classes", CLS])
+    assert "iteration_7000" in capsys.readouterr().err
+
+
 def test_ablation_only_one_part():
     assert ablation.jobs("gs_iters")[0] == (30000, (175,)) and len(ablation.jobs("gs_iters")) == 4
     assert ablation.jobs("pose_steps") == [(30000, ablation.POSE_STEPS)]
@@ -194,7 +227,7 @@ def test_ablation_only_one_part():
 # ------------------------------------------------- torch parts, toy models ----
 
 def test_snapshots_equal_separate_runs():
-    """k = 5 and 12 read from one run of 20 steps = the original loop stopped at 5 and at 12."""
+    """k = 5 and 12 read from one run of 20 steps = the loop of main_pose_estimation() with k = 5 and 12."""
     torch = pytest.importorskip("torch")
     from pipeline.refine import photometric_loss, refine_pose
 
@@ -217,18 +250,16 @@ def test_snapshots_equal_separate_runs():
     goal.t.data = torch.tensor([0.15, -0.1, 0.0])
     target = render(goal).detach()
 
-    def original(k):        # the loop of main_pose_estimation()
+    def original(k):        # k updates, then one more render
         motion = Motion()
         optimizer = torch.optim.Adam(motion.parameters(), lr=0.001, betas=(0.9, 0.999))
         for iters in range(k):
             optimizer.zero_grad()
-            rendering = render(motion)
-            if iters == k - 1:
-                return motion.t.detach().clone().numpy(), rendering.detach()
-            photometric_loss(rendering, target).backward()
+            photometric_loss(render(motion), target).backward()
             optimizer.step()
             for group in optimizer.param_groups:
                 group["lr"] = 0.01 * (0.8 ** ((iters + 1) / 100))
+        return motion.t.detach().clone().numpy(), render(motion).detach()
 
     snaps = refine_pose(render, target, Motion(), [12, 5, 20])
     assert [s.k for s in snaps] == [5, 12, 20]

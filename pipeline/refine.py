@@ -42,9 +42,8 @@ def _now(sync):
 def refine_pose(render_fn, target, transform, k_values, loss_fn=photometric_loss):
     """Optimize `transform` so that render_fn(transform) looks like target (both (3, H, W)).
 
-    Returns one Snapshot per value of k_values, in increasing order. As in the
-    original code, the result "after k steps" is the k-th render, which is drawn
-    before the k-th update.
+    Returns one Snapshot per value of k_values, in increasing order. As in
+    main_pose_estimation(), pose and render "after k steps" come after the k-th update.
     """
     wanted = sorted(set(int(k) for k in k_values))
     if not wanted or wanted[0] < 1:
@@ -53,17 +52,19 @@ def refine_pose(render_fn, target, transform, k_values, loss_fn=photometric_loss
     optimizer = torch.optim.Adam(transform.parameters(), lr=learning_rate(0), betas=(0.9, 0.999))
     taken = []
     start = _now(sync)
-    for step in range(wanted[-1]):
+    for step in range(wanted[-1] + 1):      # here `step` updates have been done
+        last = step == wanted[-1]
         for group in optimizer.param_groups:
             group["lr"] = learning_rate(step)
         optimizer.zero_grad()
-        image = render_fn(transform)
-        if step + 1 in wanted:
+        with torch.set_grad_enabled(not last):
+            image = render_fn(transform)
+        if step in wanted:
             with torch.no_grad():
                 R, T = transform()[:2]
-            taken.append((step + 1, R.detach().clone(), T.detach().clone(), image.detach().clone(), _now(sync) - start))
-            if step + 1 == wanted[-1]:
-                break
+            taken.append((step, R.detach().clone(), T.detach().clone(), image.detach().clone(), _now(sync) - start))
+        if last:
+            break
         loss_fn(image, target).backward()
         optimizer.step()
     return [Snapshot(k, R.cpu().numpy().astype(np.float64), T.cpu().numpy().astype(np.float64),

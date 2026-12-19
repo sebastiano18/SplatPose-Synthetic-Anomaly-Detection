@@ -14,6 +14,8 @@ for inc in cstdint cstddef; do
     grep -q "#include <$inc>" "$header" || sed -i "s/#include <iostream>/#include <iostream>\n#include <$inc>/" "$header"
 done
 
+bash scripts/apply_simple_knn_patch.sh
+
 # setup.py imports torch, so the build must see the installed one
 pip install -q --no-build-isolation ./submodules/simple-knn ./submodules/diff-gaussian-rasterization
 

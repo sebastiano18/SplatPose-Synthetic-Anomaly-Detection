@@ -36,7 +36,7 @@ class FeatureScorer:
 
     @torch.no_grad()
     def __call__(self, test_image, reference):
-        """Two (224, 224, 3) images in [0, 1] -> raw anomaly map (224, 224) float32."""
+        """Test image and reference, (224, 224, 3) in [0, 1] -> raw anomaly map (224, 224) float32."""
         test, ref = self._prepare(test_image), self._prepare(reference)
         score = ((ref - test) ** 2).sum(1, keepdim=True)
         for f_ref, f_test in zip(self.backbone(ref), self.backbone(test)):

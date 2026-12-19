@@ -2,6 +2,8 @@
 
     coarse pose (LoFTR)  ->  refinement through the splat  ->  raw anomaly map
 
+Steps and formats are those of train_and_render.py (A3), so the results are
+comparable; here the pose is read at several step counts and LoFTR is faster.
 One refinement gives the results of several step counts: --k 25 100 175 300
 writes four runs. Every finished image is saved at once, so after a Colab
 disconnection the same command resumes from where it stopped.
@@ -9,6 +11,8 @@ disconnection the same command resumes from where it stopped.
 Example (Colab, SPLATPOSE_ROOT set, splat in splats/default_s0/02Unicorn/):
     python -m pipeline.run_splatpose --classes 02Unicorn --splat_run default_s0 \
         --iteration 30000 --k 25 100 175 300 --mad_path /content/MAD-Sim
+With a splat whose name is not the one of the contract, --run gives the name of the outputs:
+    ... --classes 03Mallard --splat_run a1_03mallard_30k_uint8_s0 --run default_s0
 """
 import argparse
 import json
@@ -33,18 +37,18 @@ OUTPUTS = ("meta.json", "coarse_poses.npy", "est_poses.npy", "est_poses_k.npz", 
 
 # ---------------------------------------------------------------- names ----
 
-def split_run(splat_run):
+def split_run(run):
     """'default_s0' -> ('default', 0)"""
-    m = re.fullmatch(r"(.+)_s(\d+)", splat_run)
+    m = re.fullmatch(r"(.+)_s(\d+)", run)
     if not m:
-        raise ValueError(f"splat run {splat_run!r} must end with the seed, e.g. default_s0")
+        raise ValueError(f"run name {run!r} must end with the seed, e.g. default_s0")
     return m.group(1), int(m.group(2))
 
 
-def run_name(splat_run, iteration=DEFAULT_ITERATION, k=DEFAULT_K):
+def run_name(run, iteration=DEFAULT_ITERATION, k=DEFAULT_K):
     """Name of the run, with only what differs from the defaults (contract §1):
     default_s0, iters7k_s0, k100_s0, views42_s0, views42_k100_s0."""
-    base, seed = split_run(splat_run)
+    base, seed = split_run(run)
     parts = [] if base == "default" else [base]
     if iteration != DEFAULT_ITERATION:
         parts.append(f"iters{iteration // 1000}k" if iteration % 1000 == 0 else f"iters{iteration}")
@@ -118,13 +122,27 @@ class Engine:
 
 # ---------------------------------------------------------------- steps ----
 
-def coarse_poses(cls, splat_run, rows, views, class_dir, engine, limit=None):
+def _import_coarse(source_run, cls, views, n):
+    """Coarse poses already computed by another run (e.g. Federico's default one)."""
+    source = paths.run_dir(source_run, cls)
+    c2w = np.load(source / "coarse_poses.npy")
+    if c2w.shape != (n, 4, 4):
+        raise ValueError(f"{source}/coarse_poses.npy: shape {c2w.shape}, expected {(n, 4, 4)}")
+    distance = np.abs(c2w[:, None] - views.c2w[None]).max(axis=(2, 3))      # each one must be a training pose
+    view = distance.argmin(axis=1)
+    if distance.min(axis=1).max() > 1e-6:
+        raise ValueError(f"{source}/coarse_poses.npy was made with other training views")
+    times = json.loads((source / "times.json").read_text(encoding="utf-8"))
+    return views.c2w[view], np.array(times["coarse_ms"], dtype=np.float64), view, np.full(n, -1)
+
+
+def coarse_poses(cls, run, rows, views, class_dir, engine, limit=None, coarse_from=None):
     """(N, 4, 4) coarse poses and ms per image; NaN where not computed yet.
 
     They depend on the training views, not on the splat iteration or on k, so
-    they are computed once per splat run and reused by all its ablations."""
+    they are computed once per run name and reused by all its ablations."""
     n, todo = len(rows), len(rows) if limit is None else min(limit, len(rows))
-    file = paths.run_dir("_work", splat_run) / cls / "coarse.npz"
+    file = paths.run_dir("_work", run) / cls / "coarse.npz"
     c2w, ms = np.full((n, 4, 4), np.nan), np.full(n, np.nan)
     view, matches = np.full(n, -1), np.full(n, -1)
     if file.is_file():
@@ -132,6 +150,10 @@ def coarse_poses(cls, splat_run, rows, views, class_dir, engine, limit=None):
             if old["c2w"].shape != c2w.shape or not np.array_equal(old["train_c2w"], views.c2w):
                 raise RuntimeError(f"{file} was made with other training views or another test set: delete it to start again")
             c2w, ms, view, matches = old["c2w"], old["ms"], old["view"], old["matches"]
+    elif coarse_from:
+        c2w, ms, view, matches = _import_coarse(coarse_from, cls, views, n)
+        _atomic(file, lambda p: np.savez(p, c2w=c2w, ms=ms, view=view, matches=matches, train_c2w=views.c2w))
+        print(f"{cls}: coarse poses taken from runs/{coarse_from}")
     missing = [i for i in range(todo) if view[i] < 0]
     if not missing:
         return c2w, ms
@@ -152,17 +174,21 @@ def coarse_poses(cls, splat_run, rows, views, class_dir, engine, limit=None):
 
 
 def run_class(cls, splat_run="default_s0", iteration=DEFAULT_ITERATION, k_values=(DEFAULT_K,), mad_path=None,
-              train_path=None, index_dir=INDEX_DIR, engine=None, limit=None, overwrite=False):
+              train_path=None, index_dir=INDEX_DIR, engine=None, limit=None, overwrite=False, run=None,
+              coarse_from=None):
     """Run one class and write one run folder per value of k. Returns {k: run name}.
 
+    splat_run: folder of the splat in splats/; run: base name of the outputs (default: the same).
+    coarse_from: run whose coarse_poses.npy is reused instead of running LoFTR.
     limit: only the first images, to measure the time; nothing final is written,
     but the images done are kept and the full run starts after them."""
     mad = Path(mad_path) if mad_path else paths.mad_dir()
     k_values = sorted(set(int(k) for k in k_values))
-    seed = split_run(splat_run)[1]
+    run = run or splat_run
+    seed = split_run(run)[1]
     rows = load_test_index(cls, index_dir)
     n = len(rows)
-    names = {k: run_name(splat_run, iteration, k) for k in k_values}
+    names = {k: run_name(run, iteration, k) for k in k_values}
     if not overwrite and all(is_complete(paths.run_dir(r, cls), n) for r in names.values()):
         print(f"{cls}: {', '.join(names.values())} already done")
         return names
@@ -172,9 +198,9 @@ def run_class(cls, splat_run="default_s0", iteration=DEFAULT_ITERATION, k_values
         raise FileNotFoundError(f"splat not found: {ply}")
     engine = engine or Engine()
     views = load_train_views(train_path or mad, cls)
-    coarse, coarse_ms = coarse_poses(cls, splat_run, rows, views, mad / cls, engine, limit)
+    coarse, coarse_ms = coarse_poses(cls, run, rows, views, mad / cls, engine, limit, coarse_from)
 
-    work = paths.run_dir("_work", splat_run) / cls / f"iter{iteration}_k{'-'.join(map(str, k_values))}"
+    work = paths.run_dir("_work", run) / cls / f"iter{iteration}_k{'-'.join(map(str, k_values))}"
     if overwrite:
         shutil.rmtree(work, ignore_errors=True)
         for name in names.values():     # no longer complete: after an interruption, resume without --overwrite
@@ -208,10 +234,12 @@ def _run_image(i, image_path, c2w_coarse, refine, engine, k_values, seed, work, 
     c2w, maps, score_ms = [], [], []
     for snap in snapshots:
         start = time.perf_counter()
-        maps.append(engine.score(test, _resize(snap.render, io.EVAL_SIZE)))
+        # the map comes from the reference as it is saved, the one every other method will use
+        ref = _resize(snap.render, io.STORE_SIZE)
+        maps.append(engine.score(test, _resize(ref, io.EVAL_SIZE)))
         score_ms.append(1000 * (time.perf_counter() - start))
         c2w.append(poses.splatpose_to_c2w(c2w_coarse, snap.R, snap.T))
-        io.save_image(paths.run_dir(names[snap.k], cls) / "refs" / f"{i}.png", _resize(snap.render, io.STORE_SIZE))
+        io.save_image(paths.run_dir(names[snap.k], cls) / "refs" / f"{i}.png", ref)
     # written last: this file marks the image as done
     _atomic(work / f"{i}.npz", lambda p: np.savez_compressed(
         p, c2w=np.stack(c2w), maps=np.stack(maps).astype(np.float32), refine_ms=[s.ms for s in snapshots],
@@ -249,6 +277,8 @@ def _assemble(work, n, rows, names, cls, splat_run, iteration, seed, coarse, coa
 def add_common_args(p):
     p.add_argument("--classes", nargs="+", default=list(paths.CLASSES), choices=paths.CLASSES)
     p.add_argument("--splat_run", default="default_s0", help="folder in splats/, e.g. default_s0 or views42_s0")
+    p.add_argument("--run", default=None, help="base name of the outputs in runs/ (default: same as --splat_run)")
+    p.add_argument("--coarse_from", default=None, help="run whose coarse_poses.npy is reused, instead of LoFTR")
     p.add_argument("--mad_path", default=None, help="MAD-Sim folder (default: SPLATPOSE_ROOT/data/MAD-Sim); "
                                                     "a local copy is much faster than the Drive")
     p.add_argument("--limit", type=int, default=None, help="only the first images, to measure the time")
@@ -268,7 +298,7 @@ def main(argv=None):
     engine = Engine(args.batch_size)
     for cls in args.classes:
         run_class(cls, args.splat_run, args.iteration, args.k, args.mad_path, args.train_path, engine=engine,
-                  limit=args.limit, overwrite=args.overwrite)
+                  limit=args.limit, overwrite=args.overwrite, run=args.run, coarse_from=args.coarse_from)
 
 
 if __name__ == "__main__":
