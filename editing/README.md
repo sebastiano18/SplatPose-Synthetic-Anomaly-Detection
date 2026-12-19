@@ -39,11 +39,35 @@ Optional P3 variants can be generated with `--variants`:
 python -m editing.generate_dataset --run default_s0 --classes 02Unicorn 03Mallard 07Owl 16Cat --variants all by-type leave-one-type-out --edits 12 --views 24
 ```
 
-For the full size curve (100, 300, 1000, and 3000 edits per defect type), add
-`sizes`. This is a large GPU rendering job; run a class at a time and use unique
-dataset names/versions when changing generator configuration. Isolated-type
+### Q3: training-set size curve
+
+Q3 uses 100, 300, 1000, and 3000 **training views per object**. Generate one
+base dataset containing all three defect types, then have the detector create
+deterministic, nested subsets from training edit IDs. Keep all views from an
+edit in the same subset because the 24 views of one edit are correlated. Include
+both normal (`label=0`) and defective (`label=1`) examples, and balance edit IDs
+across defect types as closely as possible.
+
+For 24 views per edit, 52 edits per defect type produce 156 edit groups and
+3744 views total. The generator assigns about 20% of edit groups to validation;
+with seed 0, the remaining 125 training edits provide exactly 3000 training
+views. Smaller nested subsets can use approximately 4, 13, and 42 training
+edits (96, 312, and 1008 views); report the actual view counts. Example for one
+class:
+
+```powershell
+python -m editing.generate_dataset --run default_s0 --classes 02Unicorn --dataset synth_q3_v1 --edits 52 --views 24 --seed 0 --variants all
+```
+
+The separate `sizes` variant has different semantics: it generates datasets
+with 100, 300, 1000, and 3000 **edits per defect type**. With 24 views per edit,
+the largest dataset contains 216,000 views across all three defect types. That
+large rendering curve is not needed when Q3 is defined in training views.
+
+Use unique dataset names when changing generator configuration. Isolated-type
 datasets are named `<dataset>_<type>` and leave-one-type-out datasets
-`<dataset>_without_<held-out-type>`.
+`<dataset>_without_<held-out-type>`; these variants are optional when the
+detector can filter the combined dataset while retaining normal examples.
 
 ## Qualitative gallery
 
@@ -64,3 +88,4 @@ often produce negative (`good`) views, as specified by the 10-pixel threshold.
 The actual Gaussian rasterizer in this branch is CUDA-only. The scripts report
 a direct error if CUDA, a compiled rasterizer, the requested PLY, or `SPLATPOSE_ROOT`
 is unavailable.
+
