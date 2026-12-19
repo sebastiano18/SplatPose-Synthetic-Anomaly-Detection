@@ -1,5 +1,6 @@
 """Build a lightweight qualitative HTML gallery from an existing dataset."""
 import argparse
+import base64
 import html
 from pathlib import Path
 
@@ -20,8 +21,15 @@ def build(dataset, classes):
             view = next((p for p in sorted(edit.iterdir()) if p.is_dir() and (p / "image.png").is_file()), None)
             if view is None:
                 continue
-            imgs = "".join(f'<figure><img src="{html.escape((view / f).relative_to(root).as_posix())}"><figcaption>{label}</figcaption></figure>'
-                           for f, label in (("image.png", "Edit"), ("ref.png", "Clean reference"), ("mask.png", "Soft GT mask"), ("ref_jitter.png", "Jittered reference")))
+            imgs = ""
+            for filename, label in (("image.png", "Edit"), ("ref.png", "Clean reference"),
+                                    ("mask.png", "Soft GT mask"), ("ref_jitter.png", "Jittered reference")):
+                image_path = view / filename
+                if not image_path.is_file():
+                    continue
+                encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
+                imgs += (f'<figure><img src="data:image/png;base64,{encoded}" '
+                         f'alt="{html.escape(label)}"><figcaption>{label}</figcaption></figure>')
             cards.append(f"<section><h2>{html.escape(edit.name)} · {html.escape(view.name)}</h2><div class='grid'>{imgs}</div></section>")
         page = "<!doctype html><meta charset='utf-8'><title>" + html.escape(cls) + " qualitative gallery</title>" + \
                "<style>body{font:16px sans-serif;margin:2rem;background:#f5f5f5}section{background:white;padding:1rem;margin:1rem 0} .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:1rem}img{width:100%;height:auto;border:1px solid #ccc}figure{margin:0}figcaption{text-align:center;padding:.3rem}</style>" + \
