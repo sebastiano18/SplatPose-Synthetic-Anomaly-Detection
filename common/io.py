@@ -17,7 +17,8 @@ from PIL import Image
 STORE_SIZE = 400          # resolution of every image/mask we save (refs, synthetic)
 EVAL_SIZE = 224           # resolution of anomaly maps and metrics
 MASK_THRESHOLD = 0.5      # soft synthetic masks are binarized at this value
-MIN_DEFECT_PIXELS = 10    # at EVAL_SIZE: preserve small real Burrs and Stains (ROADMAP decision log, 2026-12-08)
+MIN_DEFECT_PIXELS = 10    # at EVAL_SIZE: minimum visible synthetic defect;
+                          # preserves small real Burrs and Stains (ROADMAP decision log, 2026-12-08)
 DEFECT_TYPES = ("good", "Burrs", "Missing", "Stains")   # MAD folder names, used verbatim
 BACKGROUND = 1.0          # MAD-Sim and all renders use a white background
 
