@@ -1,0 +1,254 @@
+"""Tests for detector/ (Part 3). CPU only: a tiny random backbone replaces EfficientNet-B4."""
+import csv
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from common import io
+from detector import data as ddata
+from detector import experiments, infer, placeholder
+from detector.model import Detector, build_backbone, count_parameters
+
+CLS = "02Unicorn"
+RNG = np.random.default_rng(0)
+
+
+def object_image(size=120, spot=None, shift=0):
+    """White background, grey square object, optional dark spot (y, x, r)."""
+    img = np.ones((size, size, 3), np.float32)
+    a, b = 30 + shift, 90 + shift
+    img[a:b, a:b] = (0.55, 0.5, 0.45)
+    if spot is not None:
+        y, x, r = spot
+        img[y - r:y + r, x - r:x + r] = (0.1, 0.1, 0.6)
+    return img
+
+
+def spot_mask(size, spot):
+    m = np.zeros((size, size), np.float32)
+    y, x, r = spot
+    m[y - r:y + r, x - r:x + r] = 1
+    return m
+
+
+# ---------------------------------------------------------------- fake data ----
+
+def make_synthetic(root, n_edits=6, n_views=3):
+    """synthetic/synth_t/<CLS> in the format of contract §6."""
+    out = root / "synthetic" / "synth_t" / CLS
+    rows = []
+    edit_ids = [f"{t}_{i:05d}" for t in ("Stains", "Missing") for i in range(n_edits // 2)]
+    val = io.split_by_edit(edit_ids, 0.2, 0)
+    for edit_id in edit_ids:
+        kind = edit_id.split("_")[0]
+        (out / edit_id).mkdir(parents=True)
+        (out / edit_id / "edit.json").write_text(json.dumps({"defect_type": kind}))
+        for v in range(n_views):
+            d = out / edit_id / f"view_{v:04d}"
+            occluded = v == n_views - 1                                       # last view: defect hidden
+            spot = (40 + 10 * v, 50, 6)
+            io.save_image(d / "image.png", object_image(spot=None if occluded else spot))
+            io.save_image(d / "ref.png", object_image())
+            io.save_image(d / "ref_jitter.png", object_image(shift=1))
+            io.save_soft_mask(d / "mask.png", spot_mask(120, spot) * (0 if occluded else 1))
+            m = io.load_mask(d / "mask.png", soft=True)
+            vis = io.is_visible_defect(m)
+            rows.append({"sample_id": f"{edit_id}/view_{v:04d}", "edit_id": edit_id, "view_id": f"view_{v:04d}",
+                         "defect_type": kind if vis else "good", "label": int(vis),
+                         "visible_pixels": int(m.sum()), "split": "validation" if edit_id in val else "train",
+                         "seed": 0})
+    io.write_index(out / "index.csv", rows, fields=tuple(rows[0]))
+    return out
+
+
+def make_mad_and_run(root, run="r"):
+    """MAD-Sim test/train folders, test_index.csv and SplatPose refs + maps."""
+    cdir = root / "data" / "MAD-Sim" / CLS
+    for i in range(6):
+        io.save_image(cdir / "train" / "good" / f"{i:03d}.png", object_image(shift=i % 3))
+    for i in range(4):
+        io.save_image(cdir / "test" / "good" / f"{i:03d}.png", object_image())
+        spot = (45 + 5 * i, 60, 5)
+        io.save_image(cdir / "test" / "Stains" / f"{i:03d}.png", object_image(spot=spot))
+        io.save_soft_mask(cdir / "ground_truth" / "Stains" / f"{i:03d}_mask.png", spot_mask(120, spot))
+    rows = io.build_test_index(root / "data" / "MAD-Sim", CLS)
+    index = root / "test_index" / f"{CLS}.csv"
+    io.write_index(index, rows)
+    rdir = root / "runs" / run / CLS
+    for n in range(len(rows)):
+        io.save_image(rdir / "refs" / f"{n:06d}.png", object_image())
+    io.save_maps(rdir / "anomaly_maps.npy", RNG.random((len(rows), 224, 224)))
+    return index
+
+
+@pytest.fixture
+def shared(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPLATPOSE_ROOT", str(tmp_path))
+    make_synthetic(tmp_path)
+    index = make_mad_and_run(tmp_path)
+    monkeypatch.setattr(ddata, "test_index_path", lambda cls: index)
+    monkeypatch.setattr(infer, "RESULTS", tmp_path / "results" / "p3")
+    return tmp_path
+
+
+# ------------------------------------------------------------------- model ----
+
+@pytest.mark.parametrize("mode", ["single", "two"])
+def test_detector_output_shape(mode):
+    model = Detector(mode, build_backbone("tiny"))
+    x = torch.rand(2, 3, 224, 224)
+    out = model(x, torch.rand(2, 3, 224, 224) if mode == "two" else None)
+    assert out.shape == (2, 1, 224, 224)
+
+
+def test_two_stream_needs_reference():
+    with pytest.raises(ValueError):
+        Detector("two", build_backbone("tiny"))(torch.rand(1, 3, 224, 224))
+
+
+def test_backbone_frozen_and_heads_comparable():
+    single = Detector("single", build_backbone("tiny"))
+    two = Detector("two", build_backbone("tiny"))
+    assert count_parameters(single.backbone) == 0
+    single.train()
+    assert not single.backbone.net.training
+    # same head except the input width of the 1x1 reductions
+    assert count_parameters(single.head) < count_parameters(two.head) < 3 * count_parameters(single.head)
+
+
+def test_two_stream_identical_inputs_give_zero_difference():
+    model = Detector("two", build_backbone("tiny"))
+    x = torch.rand(1, 3, 224, 224)
+    feats = model.features(x, x.clone())
+    c = model.backbone.out_channels[0]
+    assert torch.allclose(feats[0][:, 2 * c:], torch.zeros_like(feats[0][:, 2 * c:]))
+
+
+# ------------------------------------------------------------- placeholder ----
+
+@pytest.mark.parametrize("kind", placeholder.PLACEHOLDER_TYPES)
+def test_placeholder_defects_respect_the_silhouette(kind):
+    img = io.load_image(_tmp_png(object_image()), 224)
+    fg = placeholder.object_mask(img)
+    out = placeholder.make_defect(img, kind, np.random.default_rng(3))
+    assert out is not None
+    image, soft = out
+    mask = soft >= 0.5
+    assert mask.sum() > 0 and image.shape == img.shape
+    if kind == "Burrs":
+        assert not (mask & fg).any()                         # sticks out of the object
+    else:
+        assert (mask & ~fg).sum() == 0                       # stays on the object
+    assert np.abs(image - img)[mask].mean() > 0.05           # visible change
+
+
+def _tmp_png(img, _cache={}):
+    import tempfile
+    from pathlib import Path
+    p = Path(tempfile.mkdtemp()) / "x.png"
+    io.save_image(p, img)
+    return p
+
+
+def test_fake_reference_is_close_but_not_identical():
+    img = io.load_image(_tmp_png(object_image()), 224)
+    ref = placeholder.fake_reference(img, np.random.default_rng(0))
+    diff = np.abs(ref - img).mean()
+    assert 0 < diff < 0.05
+
+
+# ---------------------------------------------------------------- datasets ----
+
+def test_synthetic_dataset_split_types_and_clean_pairs(shared):
+    root = shared / "synthetic" / "synth_t" / CLS
+    rows = io.read_index(root / "index.csv")
+    tr = ddata.SyntheticDataset([root], "train", clean_pairs="none")
+    va = ddata.SyntheticDataset([root], "validation", clean_pairs="extra")
+    assert {r["edit_id"] for r in tr.rows}.isdisjoint({r["edit_id"] for r in va.rows})
+    assert len(tr.rows) + len(va.rows) == len(rows)
+    assert len(va) == 2 * len(va.rows)
+    clean = va[len(va.rows)]
+    assert clean["label"] == 0 and clean["mask"].sum() == 0 and clean["id"].endswith("#clean")
+    s = tr[0]
+    assert s["image"].shape == (3, 224, 224) and s["ref"].shape == (3, 224, 224) and s["mask"].shape == (1, 224, 224)
+    only = ddata.SyntheticDataset([root], None, edit_types=("Missing",), clean_pairs="none")
+    assert {r["edit_type"] for r in only.rows} == {"Missing"}
+    assert any(r["defect_type"] == "good" for r in only.rows)          # invisible views kept as negatives
+
+
+def test_limit_views_keeps_whole_edits(shared):
+    root = shared / "synthetic" / "synth_t" / CLS
+    ds = ddata.SyntheticDataset([root], None, max_views=6, clean_pairs="none")
+    assert len(ds.rows) == 6
+    per_edit = {}
+    for r in ds.rows:
+        per_edit[r["edit_id"]] = per_edit.get(r["edit_id"], 0) + 1
+    assert set(per_edit.values()) == {3}
+
+
+def test_mad_test_dataset_alignment_and_refs(shared):
+    ds = ddata.MADTestDataset(CLS, "r")
+    assert [s["id"] for s in (ds[i] for i in range(len(ds)))] == [r["id"] for r in ds.rows]
+    assert ds.masks.shape == (8, 224, 224) and ds.masks[:4].sum() == 0 and ds.masks[4:].sum() > 0
+    with pytest.raises(FileNotFoundError):
+        ddata.MADTestDataset(CLS, "missing_run")
+    assert len(ddata.MADTestDataset(CLS, need_ref=False)) == 8          # single-stream needs no refs
+
+
+def test_placeholder_dataset_deterministic_per_epoch(shared):
+    files = ddata.train_image_paths(CLS)
+    ds = ddata.Placeholder2DDataset(files, 12, seed=0)
+    a, b = ds[5], ds[5]
+    assert torch.equal(a["image"], b["image"]) and torch.equal(a["mask"], b["mask"])
+    ds.epoch = 1
+    assert not torch.equal(ds[5]["image"], a["image"]) or a["label"] == 0
+    assert {ds[i]["defect_type"] for i in range(12)} - {"good"}
+
+
+# -------------------------------------------------------------- end to end ----
+
+def _rows(path):
+    with open(path, newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def test_tab2_end_to_end_and_resumable(shared):
+    args = ["tab2", "--dataset", "synth_t", "--run", "r", "--classes", CLS, "--epochs", "2",
+            "--backbone", "tiny", "--num-workers", "0", "--batch-size", "4"]
+    experiments.main(args)
+    for mode in ("single", "two"):
+        exp = shared / "detector" / f"synth_t_{mode}_{CLS}_s0"
+        assert (exp / "checkpoint.pt").is_file() and (exp / "done.json").is_file()
+        assert not (exp / "last.pt").exists()
+        meta = json.loads((exp / "meta.json").read_text())
+        assert meta["config"]["mode"] == mode and meta["config"]["data"]["dataset"] == "synth_t"
+        maps = io.load_maps(exp / CLS / "anomaly_maps.npy")
+        assert maps.shape == (8, 224, 224) and np.isfinite(maps).all()
+        assert 0 <= maps.min() and maps.max() <= 1
+    rows = _rows(shared / "results" / "p3" / "tab2.csv")
+    settings = {r["setting"] for r in rows}
+    assert {"splatpose", "single", "two", "two@Stains"} <= settings
+    experiments.main(args)                                              # second run: nothing new
+    assert len(_rows(shared / "results" / "p3" / "tab2.csv")) == len(rows)
+
+
+def test_question_experiments_run(shared):
+    base = ["--dataset", "synth_t", "--run", "r", "--classes", CLS, "--epochs", "1",
+            "--backbone", "tiny", "--num-workers", "0", "--batch-size", "4", "--modes", "two"]
+    experiments.main(["q3", *base, "--sizes", "6", "1000"])             # 1000 > available: skipped
+    rows = _rows(shared / "results" / "p3" / "q3_size.csv")
+    assert {r["value"] for r in rows} == {"6"}
+    experiments.main(["twod", *base, "--n-2d", "16"])
+    assert any(r["setting"] == "two_2d" for r in _rows(shared / "results" / "p3" / "tab2.csv"))
+
+
+def test_report_tables(shared):
+    from detector import report
+    experiments.main(["tab2", "--dataset", "synth_t", "--run", "r", "--classes", CLS, "--epochs", "1",
+                      "--backbone", "tiny", "--num-workers", "0", "--batch-size", "4"])
+    md = report.table2(classes=(CLS,))
+    assert "Unicorn" in md and "97.9" in md
+    assert "\\toprule" in report.table2(classes=(CLS,), fmt="latex")
+    assert "Stains" in report.per_type_table("tab2.csv")

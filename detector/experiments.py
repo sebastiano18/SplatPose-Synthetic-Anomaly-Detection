@@ -1,0 +1,215 @@
+"""Experiments of Part 3 (ROADMAP §5). Each one is resumable and skips what is done.
+
+    python -m detector.experiments tab2 --dataset synth_v1 --run default_s0
+    python -m detector.experiments twod --run default_s0          # 2D placeholder defects (D1)
+    python -m detector.experiments q1   --dataset synth_v1 --run default_s0
+    python -m detector.experiments q2   --dataset synth_v1 --run default_s0
+    python -m detector.experiments q3   --dataset synth_v1 --run default_s0
+    python -m detector.experiments q4   --dataset synth_v1 --run default_s0
+
+Every trained head lives in ``$SPLATPOSE_ROOT/detector/<experiment>/`` (checkpoint,
+history, meta.json, and one ``<class>/anomaly_maps.npy`` per evaluated class); every
+metric goes to ``results/p3/<table>.csv`` with one row per real defect type as well.
+
+| CSV                  | setting                 | value                      |
+|----------------------|-------------------------|----------------------------|
+| tab2.csv             | splatpose, single, two, single_2d, two_2d | dataset / run |
+| q1_types.csv         | single / two            | only_Stains, ..., all      |
+| q2_leave_one_out.csv | single / two            | without_Stains, ..., all   |
+| q3_size.csv          | single / two            | number of training views   |
+| q4_cross_object.csv  | single / two            | train=<class> or train=others (class = test class) |
+"""
+import argparse
+import csv
+import sys
+from dataclasses import replace
+
+from common import paths
+from detector import infer
+from detector.data import (EDIT_TYPES, MADTestDataset, Placeholder2DDataset, SyntheticDataset,
+                           split_train_images, train_image_paths)
+from detector.train import TrainConfig, fit
+
+MODES = ("single", "two")
+
+
+def _done(exp_dir):
+    return (exp_dir / "done.json").is_file()
+
+
+def _already_recorded(csv_name, cls, setting, value, seed):
+    path = infer.RESULTS / csv_name
+    if not path.is_file():
+        return False
+    with open(path, newline="", encoding="utf-8") as f:
+        return any(r["class"] == cls and r["setting"] == setting and r["value"] == str(value)
+                   and r["seed"] == str(seed) for r in csv.DictReader(f))
+
+
+def record_once(csv_name, cls, setting, value, seed, metrics):
+    if not _already_recorded(csv_name, cls, setting, value, seed):
+        infer.record(csv_name, cls, setting, value, seed, metrics)
+    infer.print_metrics(f"{cls} {setting} {value}", metrics)
+
+
+# ---------------------------------------------------------------- training ----
+
+def train_synthetic(name, cfg: TrainConfig, dataset, train_classes, edit_types=EDIT_TYPES,
+                    max_views=None, aug=None):
+    """Train a head on synthetic/<dataset>/<train_classes>, select it on their validation split."""
+    exp_dir = paths.detector_dir(name)
+    if _done(exp_dir):
+        return exp_dir
+    aug = aug or {}
+    roots = [paths.synth_dir(dataset, c) for c in train_classes]
+    two = cfg.mode == "two"
+    train_ds = SyntheticDataset(roots, "train", edit_types, max_views, need_ref=two, train_aug=True,
+                                seed=cfg.seed, **aug)
+    # Validation: the same defect types as training (held-out types are never looked at).
+    val_ds = SyntheticDataset(roots, "validation", edit_types, None, need_ref=two, train_aug=False,
+                              clean_pairs="extra", seed=cfg.seed)
+    data = {"source": "synthetic", "dataset": dataset, "classes": list(train_classes),
+            "edit_types": list(edit_types), "max_views": max_views, "n_train_views": len(train_ds.rows),
+            "aug": aug}
+    fit(replace(cfg, data=data), train_ds, val_ds, exp_dir)
+    return exp_dir
+
+
+def train_placeholder(name, cfg: TrainConfig, train_classes, n_train=3000, n_val=600):
+    """Train on 2D pasted defects on the MAD training images (task D1)."""
+    exp_dir = paths.detector_dir(name)
+    if _done(exp_dir):
+        return exp_dir
+    tr, va = [], []
+    for c in train_classes:
+        a, b = split_train_images(train_image_paths(c), 0.2, cfg.seed)
+        tr += a
+        va += b
+    two = cfg.mode == "two"
+    train_ds = Placeholder2DDataset(tr, n_train, need_ref=two, train_aug=True, seed=cfg.seed)
+    val_ds = Placeholder2DDataset(va, n_val, need_ref=two, train_aug=False, seed=cfg.seed + 1)
+    data = {"source": "placeholder2d", "classes": list(train_classes), "n_train": n_train, "n_val": n_val}
+    fit(replace(cfg, data=data), train_ds, val_ds, exp_dir)
+    return exp_dir
+
+
+def _test(exp_dir, cls, run, mode, cache):
+    key = (cls, mode == "two")
+    if key not in cache:
+        cache[key] = MADTestDataset(cls, run, need_ref=mode == "two")
+    return infer.run_test(exp_dir, cls, run, test_ds=cache[key])
+
+
+def _name(*parts):
+    return "_".join(str(p) for p in parts if p not in (None, ""))
+
+
+# ------------------------------------------------------------- experiments ----
+
+def tab2(args, cfg):
+    cache = {}
+    for cls in args.classes:
+        sp = infer.evaluate_splatpose(args.run, cls)
+        record_once("tab2.csv", cls, "splatpose", args.run, args.seed, sp)
+        for mode in args.modes:
+            c = replace(cfg, mode=mode)
+            exp = train_synthetic(_name(args.dataset, mode, cls, f"s{args.seed}"), c, args.dataset, [cls])
+            record_once("tab2.csv", cls, mode, args.dataset, args.seed, _test(exp, cls, args.run, mode, cache))
+
+
+def twod(args, cfg):
+    cache = {}
+    for cls in args.classes:
+        for mode in args.modes:
+            exp = train_placeholder(_name("2d", mode, cls, f"s{args.seed}"), replace(cfg, mode=mode), [cls],
+                                    args.n_2d, max(200, args.n_2d // 5))
+            record_once("tab2.csv", cls, f"{mode}_2d", "placeholder2d", args.seed,
+                        _test(exp, cls, args.run, mode, cache))
+
+
+def q1(args, cfg):
+    """Which synthetic defect types help? Train on one type only."""
+    _by_types(args, cfg, "q1_types.csv", [(f"only_{t}", (t,)) for t in EDIT_TYPES])
+
+
+def q2(args, cfg):
+    """Defect types never seen in training: leave one type out."""
+    _by_types(args, cfg, "q2_leave_one_out.csv",
+              [(f"without_{t}", tuple(x for x in EDIT_TYPES if x != t)) for t in EDIT_TYPES])
+
+
+def _by_types(args, cfg, csv_name, plans):
+    cache = {}
+    for cls in args.classes:
+        for mode in args.modes:
+            c = replace(cfg, mode=mode)
+            for value, types in plans + [("all", EDIT_TYPES)]:
+                suffix = "" if value == "all" else value
+                exp = train_synthetic(_name(args.dataset, mode, cls, suffix, f"s{args.seed}"), c,
+                                      args.dataset, [cls], edit_types=types)
+                record_once(csv_name, cls, mode, value, args.seed, _test(exp, cls, args.run, mode, cache))
+
+
+def q3(args, cfg):
+    """How many synthetic images are needed? Learning curve on the number of training views."""
+    cache = {}
+    for cls in args.classes:
+        available = len(SyntheticDataset([paths.synth_dir(args.dataset, cls)], "train", need_ref=False,
+                                         clean_pairs="none").rows)
+        for mode in args.modes:
+            c = replace(cfg, mode=mode)
+            for n in args.sizes:
+                if n > available:
+                    print(f"{cls}: only {available} training views, skipping N={n} "
+                          f"(generate a bigger dataset with editing/generate_dataset.py)")
+                    continue
+                exp = train_synthetic(_name(args.dataset, mode, cls, f"n{n}", f"s{args.seed}"), c,
+                                      args.dataset, [cls], max_views=n)
+                record_once("q3_size.csv", cls, mode, n, args.seed, _test(exp, cls, args.run, mode, cache))
+
+
+def q4(args, cfg):
+    """Does a head trained on one object work on another? 1 -> 1 matrix and 3 -> 1."""
+    cache = {}
+    for mode in args.modes:
+        c = replace(cfg, mode=mode)
+        for train_cls in args.classes:           # reuses the heads of Table 2
+            exp = train_synthetic(_name(args.dataset, mode, train_cls, f"s{args.seed}"), c,
+                                  args.dataset, [train_cls])
+            for test_cls in args.classes:
+                record_once("q4_cross_object.csv", test_cls, mode, f"train={train_cls}", args.seed,
+                            _test(exp, test_cls, args.run, mode, cache))
+        for test_cls in args.classes:            # leave one object out
+            others = [x for x in args.classes if x != test_cls]
+            exp = train_synthetic(_name(args.dataset, mode, f"without{test_cls}", f"s{args.seed}"), c,
+                                  args.dataset, others)
+            record_once("q4_cross_object.csv", test_cls, mode, "train=others", args.seed,
+                        _test(exp, test_cls, args.run, mode, cache))
+
+
+EXPERIMENTS = {"tab2": tab2, "twod": twod, "q1": q1, "q2": q2, "q3": q3, "q4": q4}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("experiment", choices=sorted(EXPERIMENTS))
+    p.add_argument("--dataset", default="synth_v1", help="synthetic/<dataset> (with version)")
+    p.add_argument("--run", default="default_s0", help="SplatPose run giving the test references")
+    p.add_argument("--classes", nargs="+", default=list(paths.CLASSES), choices=paths.CLASSES)
+    p.add_argument("--modes", nargs="+", default=list(MODES), choices=MODES)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--epochs", type=int, default=TrainConfig.epochs)
+    p.add_argument("--batch-size", type=int, default=TrainConfig.batch_size)
+    p.add_argument("--lr", type=float, default=TrainConfig.lr)
+    p.add_argument("--backbone", default="effnet_b4")
+    p.add_argument("--num-workers", type=int, default=TrainConfig.num_workers)
+    p.add_argument("--sizes", nargs="+", type=int, default=[100, 300, 1000, 3000], help="q3")
+    p.add_argument("--n-2d", type=int, default=3000, help="twod: 2D training samples per epoch")
+    args = p.parse_args(argv)
+    cfg = TrainConfig(epochs=args.epochs, batch_size=args.batch_size, lr=args.lr, backbone=args.backbone,
+                      num_workers=args.num_workers, seed=args.seed)
+    EXPERIMENTS[args.experiment](args, cfg)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
