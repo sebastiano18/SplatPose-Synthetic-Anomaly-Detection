@@ -88,12 +88,14 @@ runs/<run>/<classe>/
 ├── coarse_poses.npy         # (N, 4, 4) c2w Blender da LoFTR; riutilizzabili fra run con le stesse viste di training
 ├── est_poses.npy            # (N, 4, 4) c2w Blender equivalenti dopo k step di raffinamento
 ├── est_poses_k.npz          # opzionale: pose a step intermedi, chiavi "k25", "k100", "k175", "k300"
-├── refs/<n>.png             # render senza difetti alla posa stimata, 400×400, n = riga di test_index.csv
+├── refs/<n:06d>.png         # render senza difetti alla posa stimata, 400×400; n = riga 0-based di test_index.csv, zero-padded a 6 cifre
 ├── anomaly_maps.npy         # (N, 224, 224) float16, mappe GREZZE (§5)
 └── times.json               # ms per immagine: coarse, refinement, scoring
 ```
 
 Tutto è **allineato riga per riga** a `results/test_index/<classe>.csv` (vedi sotto).
+
+**Convenzione dei nomi dei render:** il numero è l'indice di riga **0-based** nel CSV (header escluso), formattato con sei cifre: `000000.png`, `000001.png`, …, `000012.png`. La stessa convenzione si applica ai file corrispondenti in `pose_cache/`.
 
 ### Indice del test set
 
@@ -141,7 +143,7 @@ Colonne di `index.csv`: `sample_id, edit_id, view_id, defect_type, label, visibl
 | Regola | Valore |
 |---|---|
 | Maschera | Render "Gaussiane editate in bianco, resto in nero". Per **Missing**: render delle Gaussiane rimosse *prima* dell'edit. Salvata soft con `io.save_soft_mask`, binarizzata a **0.5** da `io.load_mask(..., soft=True)`. |
-| Difetto non visibile | Se a 224 ha meno di **50 pixel** (`io.is_visible_defect`) la vista diventa `defect_type = good`, `label = 0`. `visible_pixels` resta nel CSV. Sono esempi negativi utili. |
+| Difetto non visibile | Se a 224 ha meno di **10 pixel** (`io.is_visible_defect`) la vista diventa `defect_type = good`, `label = 0`. `visible_pixels` resta nel CSV. Sono esempi negativi utili. |
 | Viste | Distribuite come le viste di test di MAD: riusare `generate_samples` di `prepare_lego_ad.py`. Nessuna immagine del test set di MAD si usa per generare dati. |
 | Riferimento con errore di posa | Pre-calcolato da C con `poses.perturb_c2w` (proposta iniziale: fino a 2° di rotazione e 2 % della distanza camera-oggetto). Così il training della testa non richiede il rasterizzatore. |
 | Edit riproducibili | `edit.json` basta a ricostruire lo splat editato e renderizzarlo da nuove viste. |

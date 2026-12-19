@@ -121,6 +121,8 @@ def test_soft_and_binary_masks(tmp_path):
 
 
 def test_visible_defect_threshold():
+    # Contract regression guard: small real MAD-Sim defects must remain positive.
+    assert io.MIN_DEFECT_PIXELS == 10
     m = np.zeros((224, 224), dtype=bool)
     m.flat[: io.MIN_DEFECT_PIXELS - 1] = True
     assert not io.is_visible_defect(m)

@@ -210,3 +210,5 @@ Se M1 arriva entro sab 6 dic: M3 → 18 dic, consegna possibile attorno al **30 
 | 2026-12-02 | Classi: Unicorn, Mallard, Owl, Cat | Le stesse della tabella d'esempio della consegna |
 | 2026-12-02 | Estensione principale: DINOv2; VGGT/MASt3R come stretch | DINOv2 riusa gli artefatti già salvati ed è richiesto sia nel confronto fisso sia nella testa |
 | 2026-12-02 | Contratto dati v1 approvato: pose c2w Blender, salvataggio 400 / valutazione 224, maschere soft con soglia 0.5 e minimo 50 px, ref con jitter pre-calcolato, mappe grezze + evaluate() unica, score = max, split 80/20 per edit_id | Evitare bug silenziosi fra i workstream e rendere equo il confronto della Tab. 2 |
+| 2026-12-08 | Soglia minima di visibilità dei difetti sintetici ridotta da 50 a **10 px** a 224 | Circa metà dei Burrs e degli Stains reali di MAD-Sim è sotto 50 px; con 50 px difetti reali piccoli verrebbero etichettati come `good` |
+| 2026-12-19 | Nomi dei render di riferimento fissati a sei cifre: `refs/<row_index:06d>.png`, indice 0-based del CSV | Ordinamento stabile e contratto univoco fra produttori e consumatori |
