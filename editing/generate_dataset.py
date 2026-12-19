@@ -101,12 +101,18 @@ def sample_poses(model, n_views: int, seed: int, poses_file: str | None,
     result = np.zeros((n_views, 4, 4), dtype=np.float64)
     for i, (center, near_idx) in enumerate(zip(new_centers, nearest)):
         base_vec = translations[near_idx] - mean_center
+        # ``generate_samples`` places cameras around the training-camera
+        # centroid, which need not be the world origin. Align the training
+        # viewing direction with the new radial direction from that same
+        # centroid; using the absolute camera position points away from the
+        # scene whenever the coordinate origin is offset.
+        target_vec = center - mean_center
         try:
-            align = rotation_matrix_from_vectors(base_vec, center)
+            align = rotation_matrix_from_vectors(base_vec, target_vec)
             if not np.isfinite(align).all():
-                align = _stable_rotation_between(base_vec, center)
+                align = _stable_rotation_between(base_vec, target_vec)
         except (ValueError, FloatingPointError, ZeroDivisionError):
-            align = _stable_rotation_between(base_vec, center)
+            align = _stable_rotation_between(base_vec, target_vec)
         rotation = align @ rotations[near_idx]
         result[i, :3, :3] = rotation
         result[i, :3, 3] = center
