@@ -59,6 +59,7 @@ Nei CSV, `setting@<tipo>` sono le metriche su immagini `good` + quel tipo reale 
 ## Comandi
 
 ```bash
+python -m detector.experiments splatpose                           # riga SplatPose della Tab. 2
 python -m detector.experiments twod                                # D1, baseline 2D
 python -m detector.experiments tab2 --dataset synth_v1             # Tab. 2
 python -m detector.experiments q1   --dataset synth_v1 --modes two

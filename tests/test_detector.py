@@ -242,6 +242,8 @@ def test_question_experiments_run(shared):
     assert {r["value"] for r in rows} == {"6"}
     experiments.main(["twod", *base, "--n-2d", "16"])
     assert any(r["setting"] == "two_2d" for r in _rows(shared / "results" / "p3" / "tab2.csv"))
+    experiments.main(["splatpose", "--classes", CLS])
+    assert [r["value"] for r in _rows(shared / "results" / "p3" / "tab2.csv") if r["setting"] == "splatpose"] == ["r"]
 
 
 def test_report_tables(shared):
