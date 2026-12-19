@@ -1,5 +1,6 @@
 """Experiments of Part 3 (ROADMAP §5). Each one is resumable and skips what is done.
 
+    python -m detector.experiments splatpose                      # SplatPose row of Table 2 only
     python -m detector.experiments tab2 --dataset synth_v1
     python -m detector.experiments twod                           # 2D placeholder defects (D1)
     python -m detector.experiments q1   --dataset synth_v1
@@ -130,11 +131,17 @@ def _name(*parts):
 
 # ------------------------------------------------------------- experiments ----
 
-def tab2(args, cfg):
-    cache = {}
+def splatpose(args, cfg):
+    """SplatPose row of Table 2 from the maps of A (needs no synthetic data)."""
     for cls in args.classes:
         sp = infer.evaluate_splatpose(args.runs[cls], cls)
         record_once("tab2.csv", cls, "splatpose", args.runs[cls], args.seed, sp)
+
+
+def tab2(args, cfg):
+    splatpose(args, cfg)
+    cache = {}
+    for cls in args.classes:
         for mode in args.modes:
             c = replace(cfg, mode=mode)
             exp = train_synthetic(_name(args.dataset, mode, cls, f"s{args.seed}"), c, args.dataset, [cls])
@@ -211,7 +218,7 @@ def q4(args, cfg):
                         _test(exp, test_cls, args.runs, mode, cache))
 
 
-EXPERIMENTS = {"tab2": tab2, "twod": twod, "q1": q1, "q2": q2, "q3": q3, "q4": q4}
+EXPERIMENTS = {"splatpose": splatpose, "tab2": tab2, "twod": twod, "q1": q1, "q2": q2, "q3": q3, "q4": q4}
 
 
 def main(argv=None):
