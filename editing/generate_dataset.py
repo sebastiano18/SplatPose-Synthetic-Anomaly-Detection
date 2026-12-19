@@ -196,7 +196,7 @@ def generate_class(args, cls, dataset, defect_types, edits_per_type):
                 view_dir = edit_dir / view_id
                 image = render_rgb(model, c2w, pipeline, white_bg, fov=args.fov)
                 ref = render_rgb(base_model, c2w, pipeline, white_bg, fov=args.fov)
-                jittered, rot_deg, trans = poses.perturb_c2w(c2w, 2.0, 0.02 * np.linalg.norm(c2w[:3, 3] - np.median(base_model.get_xyz.cpu().numpy(), axis=0)), np.random.default_rng(edit_seed + view_num))
+                jittered, rot_deg, trans = poses.perturb_c2w(c2w, 2.0, 0.02 * np.linalg.norm(c2w[:3, 3] - np.median(base_model.get_xyz.detach().cpu().numpy(), axis=0)), np.random.default_rng(edit_seed + view_num))
                 ref_jitter = render_rgb(base_model, jittered, pipeline, white_bg, fov=args.fov)
                 soft = render_mask(mask_model, c2w, record, pipeline, black_bg, fov=args.fov)
                 mask_path = view_dir / "mask.png"
