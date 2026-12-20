@@ -113,7 +113,10 @@ def cross_object_matrix(mode="two", seed=0, metric="image_auroc", classes=paths.
 def plot_examples(cls, ids, run, experiments, mad_root=None, smooth=True):
     """Qualitative grid: test image · reference · GT · SplatPose map · one map per experiment.
 
-    experiments: {"label": experiment name}. Maps are smoothed like in the evaluation.
+    experiments: {"label": experiment name}. Maps are smoothed like in the evaluation. Each
+    method has ONE colour scale for the whole test set (1st-99.9th percentile of its maps),
+    so colours compare across rows; the corner number is the image score (max of the map)
+    and its rank among the good test images (100% = higher than every good image).
     """
     import matplotlib.pyplot as plt
     from detector.data import ref_path, test_index_path
@@ -122,6 +125,14 @@ def plot_examples(cls, ids, run, experiments, mad_root=None, smooth=True):
     class_dir = Path(mad_root or paths.mad_dir()) / cls
     maps = {"SplatPose": io.load_maps(paths.run_dir(run, cls) / "anomaly_maps.npy")}
     maps.update({k: io.load_maps(paths.detector_dir(e) / cls / "anomaly_maps.npy") for k, e in experiments.items()})
+    if smooth:
+        maps = {k: ceval.postprocess(m) for k, m in maps.items()}
+    good = np.array([r["defect_type"] == "good" for r in rows])
+    scales, scores = {}, {}
+    for k, m in maps.items():
+        sub = m[:, ::4, ::4]
+        scales[k] = np.percentile(sub, [1, 99.9])
+        scores[k] = m.reshape(len(m), -1).max(1)
     cols = ["image", "reference", "ground truth"] + list(maps)
     fig, axs = plt.subplots(len(ids), len(cols), figsize=(2.6 * len(cols), 2.6 * len(ids)), squeeze=False)
     for i, sid in enumerate(ids):
@@ -131,8 +142,11 @@ def plot_examples(cls, ids, run, experiments, mad_root=None, smooth=True):
         gt = io.load_mask(class_dir / r["mask_path"]) if r["mask_path"] else np.zeros((224, 224), bool)
         axs[i, 2].imshow(gt, cmap="gray")
         for j, (name, m) in enumerate(maps.items(), start=3):
-            mm = ceval.postprocess(m[n:n + 1])[0] if smooth else m[n]
-            axs[i, j].imshow(mm, cmap="jet")
+            lo, hi = scales[name]
+            axs[i, j].imshow(m[n], cmap="jet", vmin=lo, vmax=hi)
+            rank = 100 * np.mean(scores[name][good] < scores[name][n])
+            axs[i, j].text(3, 3, f"{scores[name][n]:.3g} ({rank:.0f}%)", fontsize=7, va="top",
+                           color="white", bbox={"facecolor": "black", "alpha": 0.5, "pad": 1})
         axs[i, 0].set_ylabel(sid, fontsize=8)
     for j, c in enumerate(cols):
         axs[0, j].set_title(c, fontsize=9)
