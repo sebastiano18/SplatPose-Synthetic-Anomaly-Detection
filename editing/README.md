@@ -25,6 +25,22 @@ The generator never reads test poses or MAD test images. Render size,
 background, output paths, soft masks, metadata and visibility labels follow
 `common/` and `docs/DATA_CONTRACT.md`.
 
+### Unicorn v2 for Missing
+
+To regenerate Unicorn after reviewing `synth_unicorn_v1`, use a fresh dataset
+name and the command below:
+
+```powershell
+python -m editing.generate_dataset --run default_s0 --classes 02Unicorn --dataset synth_unicorn_v2 --edits 52 --views 24 --seed 0 --missing-fraction 0.05 --jitter-rotation-deg 0.5 --jitter-translation-fraction 0.005
+```
+
+Missing now removes a contiguous local group of 5% of the splats,
+large enough to expose the background as a surface gap. Set `--missing-count`
+to use an explicit number for a particular splat. Stains and Burrs retain their
+previous default sizes and edit parameters. Pose jitter applies to
+`ref_jitter.png`; the clean reference and edited image remain rendered at the
+sampled pose. The selected jitter settings are saved in dataset metadata.
+
 Each edit gets an independent seed; the 80/20 split is assigned by edit ID.
 `edit.json` records selected Gaussian indices and original/replacement values.
 For `Missing`, the mask pass uses a clean model so deleted opacity does not

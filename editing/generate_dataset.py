@@ -180,7 +180,11 @@ def generate_class(args, cls, dataset, defect_types, edits_per_type):
     config = {"dataset": dataset, "run": args.run, "iteration": args.iteration,
               "seed": args.seed, "views_per_edit": args.views, "edits_per_type": edits_per_type,
               "defect_types": defect_types, "poses": pose_source, "renderer": "gaussian_splatting.gaussian_renderer.render",
-              "resolution": io.STORE_SIZE, "fov_rad": args.fov}
+              "resolution": io.STORE_SIZE, "fov_rad": args.fov,
+              "missing_count": args.missing_count,
+              "missing_fraction": args.missing_fraction,
+              "jitter_rotation_deg": args.jitter_rotation_deg,
+              "jitter_translation_fraction": args.jitter_translation_fraction}
     io.write_meta(out, provenance="synthetic 3D Gaussian edits", config=config, splat=str(ply))
     val_ids = io.split_by_edit([f"{d}_{i:05d}" for d in defect_types for i in range(edits_per_type)], 0.2, args.seed)
     rows = []
@@ -197,7 +201,8 @@ def generate_class(args, cls, dataset, defect_types, edits_per_type):
             if kind == "Missing": selected_count = args.missing_count
             if kind == "Burrs": selected_count = args.burr_count
             record = apply_edit(model, kind, edit_seed, count=selected_count,
-                                burr_height=args.burr_height, scale_factor=args.burr_scale)
+                                burr_height=args.burr_height, scale_factor=args.burr_scale,
+                                missing_fraction=args.missing_fraction)
             record.update({"splat": str(ply), "class": cls, "edit_id": edit_id})
             edit_dir = out / edit_id
             save_edit(edit_dir / "edit.json", record)
@@ -208,7 +213,11 @@ def generate_class(args, cls, dataset, defect_types, edits_per_type):
                 view_dir = edit_dir / view_id
                 image = render_rgb(model, c2w, pipeline, white_bg, fov=args.fov)
                 ref = render_rgb(base_model, c2w, pipeline, white_bg, fov=args.fov)
-                jittered, rot_deg, trans = poses.perturb_c2w(c2w, 2.0, 0.02 * np.linalg.norm(c2w[:3, 3] - np.median(base_model.get_xyz.detach().cpu().numpy(), axis=0)), np.random.default_rng(edit_seed + view_num))
+                object_distance = np.linalg.norm(c2w[:3, 3] - np.median(base_model.get_xyz.detach().cpu().numpy(), axis=0))
+                jittered, rot_deg, trans = poses.perturb_c2w(
+                    c2w, args.jitter_rotation_deg,
+                    args.jitter_translation_fraction * object_distance,
+                    np.random.default_rng(edit_seed + view_num))
                 ref_jitter = render_rgb(base_model, jittered, pipeline, white_bg, fov=args.fov)
                 soft = render_mask(mask_model, c2w, record, pipeline, black_bg, fov=args.fov)
                 mask_path = view_dir / "mask.png"
@@ -246,6 +255,12 @@ def main(argv=None):
     parser.add_argument("--variants", nargs="+", choices=("all", "by-type", "leave-one-type-out", "sizes"), default=["all"])
     parser.add_argument("--stain-count", type=int)
     parser.add_argument("--missing-count", type=int)
+    parser.add_argument("--missing-fraction", type=float, default=0.008,
+                        help="Fraction of splats removed for Missing when --missing-count is omitted")
+    parser.add_argument("--jitter-rotation-deg", type=float, default=2.0,
+                        help="Maximum reference pose rotation jitter in degrees")
+    parser.add_argument("--jitter-translation-fraction", type=float, default=0.02,
+                        help="Maximum reference translation jitter as a fraction of camera-object distance")
     parser.add_argument("--burr-count", type=int)
     parser.add_argument("--burr-height", type=float, default=0.03)
     parser.add_argument("--burr-scale", type=float, default=0.65)

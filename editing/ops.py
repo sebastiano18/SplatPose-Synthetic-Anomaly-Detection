@@ -61,7 +61,7 @@ def _edit_record(kind, seed, indices, seed_idx, params):
 def apply_edit(model, defect_type: str, seed: int, *, count: int | None = None,
                neighbors: int = 16, color: tuple[float, float, float] | None = None,
                color_jitter: float = 0.25, burr_height: float = 0.03,
-               scale_factor: float = 0.65) -> dict:
+               scale_factor: float = 0.65, missing_fraction: float = 0.008) -> dict:
     """Apply Stains, Missing or Burrs in-place and return the reconstruction record.
 
     Colors are RGB in [0,1]. For Burrs, cloned splats are added in surface-normal
@@ -71,7 +71,10 @@ def apply_edit(model, defect_type: str, seed: int, *, count: int | None = None,
         raise ValueError(f"Unsupported defect_type {defect_type!r}")
     rng = np.random.default_rng(seed)
     total = int(model.get_xyz.shape[0])
-    default_count = max(4, round(total * (0.002 if defect_type == "Stains" else 0.008)))
+    # Keep the original Missing default for reproducibility; v2 generation
+    # opts into a larger object-scale patch with ``missing_fraction``.
+    fractions = {"Stains": 0.002, "Missing": missing_fraction, "Burrs": 0.008}
+    default_count = max(4, round(total * fractions[defect_type]))
     group_count = count if count is not None else default_count
     selected, seed_idx, radius = select_local_group(model, rng, group_count, neighbors)
     ids = torch.as_tensor(selected, dtype=torch.long, device=model.get_xyz.device)
