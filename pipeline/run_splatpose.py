@@ -122,6 +122,22 @@ class Engine:
 
 # ---------------------------------------------------------------- steps ----
 
+def _coarse_ms(source, n):
+    """ms per image of the coarse step: in times.json, or in coarse_ms.npy (the 02Unicorn run of A). NaN if unknown:
+    a missing time must not stop the ablation."""
+    file = source / "times.json"
+    times = json.loads(file.read_text(encoding="utf-8")) if file.is_file() else {}
+    if "coarse_ms" in times:
+        ms = np.array(times["coarse_ms"], dtype=np.float64)
+    elif (source / "coarse_ms.npy").is_file():
+        ms = np.load(source / "coarse_ms.npy").astype(np.float64)
+    else:
+        ms = np.full(n, np.nan)
+    if ms.shape != (n,):
+        raise ValueError(f"{source}: {ms.shape} coarse times, expected {(n,)}")
+    return ms
+
+
 def _import_coarse(source_run, cls, views, n):
     """Coarse poses already computed by another run (e.g. Federico's default one)."""
     source = paths.run_dir(source_run, cls)
@@ -132,8 +148,7 @@ def _import_coarse(source_run, cls, views, n):
     view = distance.argmin(axis=1)
     if distance.min(axis=1).max() > 1e-6:
         raise ValueError(f"{source}/coarse_poses.npy was made with other training views")
-    times = json.loads((source / "times.json").read_text(encoding="utf-8"))
-    return views.c2w[view], np.array(times["coarse_ms"], dtype=np.float64), view, np.full(n, -1)
+    return views.c2w[view], _coarse_ms(source, n), view, np.full(n, -1)
 
 
 def coarse_poses(cls, run, rows, views, class_dir, engine, limit=None, coarse_from=None):
@@ -264,7 +279,8 @@ def _assemble(work, n, rows, names, cls, splat_run, iteration, seed, coarse, coa
         np.save(out / "est_poses.npy", c2w[:, j])
         np.savez(out / "est_poses_k.npz", **by_k)
         (out / "times.json").write_text(json.dumps({
-            "coarse_ms": coarse_ms.tolist(), "refinement_ms": refine_ms[:, j].tolist(),
+            "coarse_ms": [None if np.isnan(x) else x for x in coarse_ms.tolist()],
+            "refinement_ms": refine_ms[:, j].tolist(),
             "scoring_ms": score_ms[:, j].tolist()}), encoding="utf-8")
         io.write_meta(out, run=name, cls=cls, splat_run=splat_run, iteration=iteration, k=k, n_views=n_views,
                       seed=seed, n_test=n, splat=paths.splat_ply(splat_run, cls, iteration).relative_to(

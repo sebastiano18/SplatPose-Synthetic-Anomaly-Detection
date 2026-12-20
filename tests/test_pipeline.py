@@ -209,6 +209,22 @@ def test_splats_and_coarse_poses_of_another_run(shared):
         _run(shared, FakeEngine(), run="other_s0", coarse_from="a1_pose")
 
 
+@pytest.mark.parametrize("saved, expected", [("npy", [7.0] * 6), ("nothing", [None] * 6)])
+def test_coarse_times_outside_times_json(shared, saved, expected):
+    """The 02Unicorn run of A keeps them in coarse_ms.npy: the poses must be reusable anyway."""
+    views = load_train_views(paths.mad_dir(), CLS)
+    theirs = paths.run_dir("a1_pose", CLS)
+    theirs.mkdir(parents=True)
+    np.save(theirs / "coarse_poses.npy", views.c2w[[4, 0, 1, 1, 2, 3]])
+    (theirs / "times.json").write_text(json.dumps({"scoring_ms": [1.0] * 6}))
+    if saved == "npy":
+        np.save(theirs / "coarse_ms.npy", np.full(6, 7.0))
+    engine = FakeEngine()
+    _run(shared, engine, run="default_s0", coarse_from="a1_pose")
+    assert engine.coarse == 0
+    assert json.loads((paths.run_dir("default_s0", CLS) / "times.json").read_text())["coarse_ms"] == expected
+
+
 def test_missing_splats_are_found_before_starting(shared, capsys):
     assert ablation.missing_splats([CLS], "default_s0") == []
     paths.splat_ply("default_s0", CLS, 7000).unlink()
