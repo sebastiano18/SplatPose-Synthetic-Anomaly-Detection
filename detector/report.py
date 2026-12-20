@@ -28,11 +28,20 @@ def _cell(values):
     return f"{100 * np.mean(values):.1f}" if values else "–"
 
 
-def table2(seed=0, settings=("splatpose", "single", "two"), fmt="markdown", classes=paths.CLASSES):
-    """Table 2 of the assignment: Image / Pixel AUROC per class, plus the paper numbers."""
+def table2(seed=0, settings=("splatpose", "single", "two"), fmt="markdown", classes=paths.CLASSES,
+           datasets=None):
+    """Table 2 of the assignment: Image / Pixel AUROC per class, plus the paper numbers.
+
+    datasets: synthetic dataset names whose single / two rows enter the table (e.g. the frozen
+    version of every class); None keeps all of them, averaging versions of the same class.
+    """
+    if isinstance(datasets, str):
+        datasets = [datasets]
     rows = read("tab2.csv", seed)
     val = defaultdict(list)                       # (class, setting) -> [(img, pix)]
     for r in rows:
+        if datasets is not None and r["setting"] in ("single", "two") and r["value"] not in datasets:
+            continue
         val[(r["class"], r["setting"])].append((float(r["image_auroc"]), float(r["pixel_auroc"])))
     names = {"splatpose": "SplatPose (ours)", "single": "Image only", "two": "Image + ref.",
              "single_2d": "Image only (2D)", "two_2d": "Image + ref. (2D)"}

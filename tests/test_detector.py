@@ -253,6 +253,9 @@ def test_report_tables(shared):
     md = report.table2(classes=(CLS,))
     assert "Unicorn" in md and "97.9" in md
     assert "\\toprule" in report.table2(classes=(CLS,), fmt="latex")
+    assert md == report.table2(classes=(CLS,), datasets="synth_t")
+    only_other = report.table2(classes=(CLS,), datasets=["other"])         # single / two filtered out
+    assert only_other != md and "–" in only_other
     assert "Stains" in report.per_type_table("tab2.csv")
 
 
