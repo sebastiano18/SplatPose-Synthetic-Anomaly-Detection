@@ -1,2 +1,9 @@
 # notebooks/
-Notebook Colab, numerati nell'ordine di esecuzione: 00_setup_colab, 01_reproduce, 02_ablation, 03_editing, 04_detector, 05_extension.
+Notebook Colab, numerati nell'ordine di esecuzione:
+
+| Notebook | Task |
+|---|---|
+| `01_data_setup` | B1: MAD-Sim, subset e checkpoint LoFTR sul Drive condiviso |
+| `02_eval_check` | B2: controllo di metriche, figure e tabelle sui dati reali |
+| `03_ablation_b3` | B3: iterazioni 3DGS e step di posa |
+| `04_ablation_b4` | B4: numero di viste di training |
