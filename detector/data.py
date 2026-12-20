@@ -10,6 +10,7 @@ and preloaded once in RAM as uint8 (Drive is slow, and DataLoader workers share 
 preloaded arrays). The MAD test set is only ever read here for evaluation.
 """
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -32,9 +33,17 @@ def _to_u8(img: np.ndarray) -> np.ndarray:
     return np.clip(np.round(img * 255.0), 0, 255).astype(np.uint8)
 
 
-def _preload(loader, items, threads=16):
+def _preload(loader, items, threads=16, what="views"):
+    """Load every item in parallel; print progress, since reading from Drive can take long."""
+    out, n = [], len(items)
+    step = max(1, n // 10)
+    t0 = time.time()
     with ThreadPoolExecutor(threads) as pool:
-        return list(pool.map(loader, items))
+        for i, x in enumerate(pool.map(loader, items), 1):
+            out.append(x)
+            if n >= 100 and (i % step == 0 or i == n):
+                print(f"  loaded {i}/{n} {what} ({time.time() - t0:.0f} s)", flush=True)
+    return out
 
 
 def _load_rgb(path):
@@ -164,7 +173,7 @@ class SyntheticDataset(Dataset):
             jit = _load_rgb(d / "ref_jitter.png") if (need_ref or clean_pairs != "none") else None
             return _load_rgb(d / "image.png"), ref, jit, mask
 
-        self.cache = _preload(load, self.rows)
+        self.cache = _preload(load, self.rows, what=f"synthetic views ({split})")
 
     def __len__(self):
         return len(self.rows) * (2 if self.clean_pairs == "extra" else 1)
