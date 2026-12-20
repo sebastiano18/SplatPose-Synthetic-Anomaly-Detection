@@ -268,3 +268,14 @@ def test_resolve_runs(shared):
     (shared / "runs" / "r3" / "03Mallard").mkdir(parents=True)                  # no refs: not a candidate
     with pytest.raises(SystemExit):
         experiments.resolve_runs("auto", ["03Mallard"])
+
+
+def test_plot_examples(shared):
+    import matplotlib
+    matplotlib.use("Agg")
+    from detector import report
+    experiments.main(["tab2", "--dataset", "synth_t", "--classes", CLS, "--epochs", "1", "--modes", "two",
+                      "--backbone", "tiny", "--num-workers", "0", "--batch-size", "4"])
+    rows = io.read_index(ddata.test_index_path(CLS))
+    fig = report.plot_examples(CLS, [rows[0]["id"], rows[-1]["id"]], "r", {"two": f"synth_t_two_{CLS}_s0"})
+    assert len(fig.axes) == 2 * 5 and "%" in fig.axes[3].texts[0].get_text()
