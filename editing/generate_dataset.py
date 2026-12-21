@@ -120,6 +120,20 @@ def sample_poses(model, n_views: int, seed: int, poses_file: str | None,
     return result, str(Path(train_transforms))
 
 
+def camera_fov(train_transforms: str | None, override: float | None = None) -> float:
+    """Use the training dataset's horizontal camera angle unless overridden."""
+    if override is not None:
+        value = float(override)
+    elif train_transforms:
+        with open(train_transforms, encoding="utf-8") as f:
+            value = float(json.load(f)["camera_angle_x"])
+    else:
+        raise ValueError("Cannot infer camera FOV: provide --train-transforms or explicitly pass --fov")
+    if not 0.0 < value < np.pi:
+        raise ValueError(f"Camera FOV must be in radians between 0 and pi, got {value}")
+    return value
+
+
 def render_rgb(model, c2w_blender, pipeline, background, width=io.STORE_SIZE, fov=0.72):
     from gaussian_splatting.gaussian_renderer import render
     from gaussian_splatting.scene.cameras import Camera
@@ -174,13 +188,17 @@ def generate_class(args, cls, dataset, defect_types, edits_per_type):
     if not args.poses and train_pose_path is None:
         candidate = paths.root() / "data" / "MAD-Sim_3dgs" / cls / "transforms_train.json"
         train_pose_path = str(candidate) if candidate.is_file() else None
+    elif train_pose_path is None:
+        candidate = paths.root() / "data" / "MAD-Sim_3dgs" / cls / "transforms_train.json"
+        train_pose_path = str(candidate) if candidate.is_file() else None
+    fov = camera_fov(train_pose_path, args.fov)
     camera_poses, pose_source = sample_poses(base_model, args.views, args.seed,
                                               args.poses, train_pose_path)
     out = paths.synth_dir(dataset, cls)
     config = {"dataset": dataset, "run": args.run, "iteration": args.iteration,
               "seed": args.seed, "views_per_edit": args.views, "edits_per_type": edits_per_type,
               "defect_types": defect_types, "poses": pose_source, "renderer": "gaussian_splatting.gaussian_renderer.render",
-              "resolution": io.STORE_SIZE, "fov_rad": args.fov,
+              "resolution": io.STORE_SIZE, "fov_rad": fov,
               "missing_count": args.missing_count,
               "missing_fraction": args.missing_fraction,
               "jitter_rotation_deg": args.jitter_rotation_deg,
@@ -211,15 +229,15 @@ def generate_class(args, cls, dataset, defect_types, edits_per_type):
             for view_num, c2w in enumerate(camera_poses):
                 view_id = f"view_{view_num:04d}"
                 view_dir = edit_dir / view_id
-                image = render_rgb(model, c2w, pipeline, white_bg, fov=args.fov)
-                ref = render_rgb(base_model, c2w, pipeline, white_bg, fov=args.fov)
+                image = render_rgb(model, c2w, pipeline, white_bg, fov=fov)
+                ref = render_rgb(base_model, c2w, pipeline, white_bg, fov=fov)
                 object_distance = np.linalg.norm(c2w[:3, 3] - np.median(base_model.get_xyz.detach().cpu().numpy(), axis=0))
                 jittered, rot_deg, trans = poses.perturb_c2w(
                     c2w, args.jitter_rotation_deg,
                     args.jitter_translation_fraction * object_distance,
                     np.random.default_rng(edit_seed + view_num))
-                ref_jitter = render_rgb(base_model, jittered, pipeline, white_bg, fov=args.fov)
-                soft = render_mask(mask_model, c2w, record, pipeline, black_bg, fov=args.fov)
+                ref_jitter = render_rgb(base_model, jittered, pipeline, white_bg, fov=fov)
+                soft = render_mask(mask_model, c2w, record, pipeline, black_bg, fov=fov)
                 mask_path = view_dir / "mask.png"
                 io.save_image(view_dir / "image.png", image)
                 io.save_image(view_dir / "ref.png", ref)
@@ -264,7 +282,8 @@ def main(argv=None):
     parser.add_argument("--burr-count", type=int)
     parser.add_argument("--burr-height", type=float, default=0.03)
     parser.add_argument("--burr-scale", type=float, default=0.65)
-    parser.add_argument("--fov", type=float, default=0.72)
+    parser.add_argument("--fov", type=float, default=None,
+                        help="Camera horizontal FOV in radians; defaults to camera_angle_x in training transforms")
     args = parser.parse_args(argv)
     if not torch.cuda.is_available():
         raise RuntimeError("The project's Gaussian rasterizer requires a working CUDA GPU and compiled diff-gaussian-rasterization extension")
