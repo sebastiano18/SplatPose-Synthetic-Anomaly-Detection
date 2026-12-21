@@ -394,3 +394,4 @@ output/
 *.npz
 PAD_utils/model/
 .ipynb_checkpoints/
+.venv-vggt/
