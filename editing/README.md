@@ -23,7 +23,9 @@ Alternatively pass `--train-transforms path/to/transforms_train.json` or a
 training-only c2w Blender pose array with `--poses poses.npy` (shape `(N,4,4)`).
 The generator never reads test poses or MAD test images. Render size,
 background, output paths, soft masks, metadata and visibility labels follow
-`common/` and `docs/DATA_CONTRACT.md`.
+`common/` and `docs/DATA_CONTRACT.md`. The horizontal camera FOV is read from
+`camera_angle_x` in the same training transform file; `--fov` can override it
+in radians.
 
 ### Unicorn v2 for Missing
 
@@ -44,7 +46,8 @@ sampled pose. The selected jitter settings are saved in dataset metadata.
 Each edit gets an independent seed; the 80/20 split is assigned by edit ID.
 `edit.json` records selected Gaussian indices and original/replacement values.
 For `Missing`, the mask pass uses a clean model so deleted opacity does not
-erase the target. Burrs duplicate nearby surface splats, offset along estimated
+erase the target. Burrs clone only source splats whose activated opacity is
+greater than 0.5, retain each source opacity, and offset copies along estimated
 local PCA normals. The normal sign is oriented away from the point-cloud center,
 which is a useful approximation for object-like splats but can be ambiguous on
 concave or disconnected geometry.
