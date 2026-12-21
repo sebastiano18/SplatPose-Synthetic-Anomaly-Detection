@@ -16,4 +16,4 @@ Le righe di default dell'ablation possono quindi differire un poco dalla riprodu
 
 | File | Da dove viene |
 |---|---|
-| `ext/dinov2_*.csv` | B5, `extensions/dinov2/`: mappe di DINOv2 calcolate dai `refs/` delle run `a1_*` (main), delle run di B3/B4 (runs) e di `default_s0` con errori controllati (perturb); EfficientNet dalle mappe salvate dalle stesse run |
+| `ext/dinov2_*.csv` | B5, `extensions/dinov2/`: mappe di DINOv2 calcolate dai `refs/` delle run `a1_*` (main), delle run di B3/B4 (runs) e di `default_s0` con errori controllati (perturb); EfficientNet dalle mappe salvate dalle stesse run; notebook `05_dinov2_b5`, 21 dic 2026 |

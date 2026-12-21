@@ -243,3 +243,18 @@ def test_robust_runs_of_unicorn_use_the_b3_retraining():
     gs = [r for g, _, r in run.robust_runs("02Unicorn") if g == "gs_iters"]
     assert gs == ["b3unicorn_iters3k_s0", "b3unicorn_iters7k_s0", "b3unicorn_s0"]
     assert [r for g, _, r in run.robust_runs("16Cat") if g == "gs_iters"] == ["iters3k_s0", "iters7k_s0", "default_s0"]
+
+
+def test_figure_from_the_results(tmp_path):
+    pytest.importorskip("matplotlib")
+    from extensions.dinov2 import figure
+
+    for metric in ("image_auroc", "aupro"):
+        out = figure.plot(tmp_path / metric, metric=metric)
+        assert out.with_suffix(".pdf").stat().st_size > 0 and out.with_suffix(".png").stat().st_size > 0
+    means, counts = figure.class_means(run.CSV["perturb"])
+    assert set(counts.values()) == {len(paths.CLASSES)}
+    for experiment, group, _, ticks in figure.PANELS:   # every point of the figure is in the CSVs
+        data = figure.class_means(run.CSV[experiment])[0]
+        for method in figure.METHODS:
+            assert len(figure.series(data, group, method, [v for v, _, _ in ticks])) == len(ticks)
