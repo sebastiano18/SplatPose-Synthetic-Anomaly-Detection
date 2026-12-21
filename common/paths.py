@@ -22,8 +22,29 @@ def root() -> Path:
     return Path(value)
 
 
+def data_dir() -> Path:
+    """Shared data directory containing the MAD-Sim datasets and checkpoints."""
+    return root() / "data"
+
+
 def mad_dir() -> Path:
-    return root() / "data" / "MAD-Sim"
+    """Original MAD-Sim dataset (read-only source data)."""
+    return data_dir() / "MAD-Sim"
+
+
+def mad_3dgs_dir() -> Path:
+    """MAD-Sim prepared for the 3D Gaussian Splatting pipeline."""
+    return data_dir() / "MAD-Sim_3dgs"
+
+
+def mad_subsets_dir() -> Path:
+    """MAD-Sim subsets used for pose-estimation ablations."""
+    return data_dir() / "MAD-Sim_Subsets"
+
+
+def loftr_checkpoint() -> Path:
+    """Shared LoFTR indoor checkpoint."""
+    return data_dir() / "loftr" / "indoor_ds_new.ckpt"
 
 
 def splat_dir(run: str, cls: str) -> Path:

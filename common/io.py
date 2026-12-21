@@ -7,6 +7,7 @@ import csv
 import json
 import re
 import subprocess
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -16,8 +17,8 @@ from PIL import Image
 STORE_SIZE = 400          # resolution of every image/mask we save (refs, synthetic)
 EVAL_SIZE = 224           # resolution of anomaly maps and metrics
 MASK_THRESHOLD = 0.5      # soft synthetic masks are binarized at this value
-MIN_DEFECT_PIXELS = 10    # at EVAL_SIZE: below this a synthetic view counts as "good"
-                          # (many real Burrs/Stains are < 50 px at 224, see ROADMAP decision log)
+MIN_DEFECT_PIXELS = 10    # at EVAL_SIZE: minimum visible synthetic defect;
+                          # preserves small real Burrs and Stains (ROADMAP decision log, 2026-12-08)
 DEFECT_TYPES = ("good", "Burrs", "Missing", "Stains")   # MAD folder names, used verbatim
 BACKGROUND = 1.0          # MAD-Sim and all renders use a white background
 
@@ -49,6 +50,38 @@ def save_image(path, image: np.ndarray) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     arr = np.clip(np.round(np.asarray(image) * 255.0), 0, 255).astype(np.uint8)
     Image.fromarray(arr).save(path)
+
+
+def validate_pose_cache(cache_path, ref_path) -> bool:
+    """Return True only when a pose cache and its reference PNG are valid."""
+    try:
+        with np.load(cache_path, allow_pickle=False) as saved:
+            required = {"coarse_pose", "est_pose", "coarse_ms", "refinement_ms"}
+            if not required.issubset(saved.files):
+                return False
+
+            for key in ("coarse_pose", "est_pose"):
+                pose = np.asarray(saved[key])
+                if pose.shape != (4, 4) or not np.issubdtype(pose.dtype, np.number):
+                    return False
+                if not np.isfinite(pose).all():
+                    return False
+
+            for key in ("coarse_ms", "refinement_ms"):
+                value = np.asarray(saved[key])
+                if value.shape != () or not np.issubdtype(value.dtype, np.number):
+                    return False
+                if not np.isfinite(value).item() or float(value) < 0:
+                    return False
+
+        with Image.open(ref_path) as img:
+            if img.format != "PNG" or img.mode != "RGB" or img.size != (STORE_SIZE, STORE_SIZE):
+                return False
+            img.verify()
+
+        return True
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+        return False
 
 
 # ----------------------------------------------------------------- masks ----
@@ -171,6 +204,36 @@ def write_meta(directory, **fields) -> dict:
     Path(directory).mkdir(parents=True, exist_ok=True)
     with open(Path(directory) / "meta.json", "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2, default=str)
+    return meta
+
+
+def validate_meta(directory, config):
+    """Validate existing run metadata against the expected configuration.
+
+    Returns None when metadata does not exist (valid for a new run).
+    Raises RuntimeError when metadata is unreadable, invalid or incompatible.
+    """
+    meta_path = Path(directory) / "meta.json"
+    if not meta_path.is_file():
+        return None
+
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise RuntimeError(f"Metadati non leggibili in {meta_path}: {exc}") from exc
+
+    if not isinstance(meta, dict):
+        raise RuntimeError(f"Metadati non validi in {meta_path}")
+
+    mismatched = {
+        key: (meta.get(key), value)
+        for key, value in config.items()
+        if meta.get(key) != value
+    }
+    if mismatched:
+        raise RuntimeError(
+            f"Configurazione diversa dalla run esistente in {meta_path}: {mismatched}"
+        )
     return meta
 
 

@@ -1,200 +1,387 @@
-
+"""Reproducible SplatPose run with resumable checkpoints and contract outputs."""
+import argparse
+import json
 import os
-import wandb
+import time
+from datetime import datetime, timezone
+from pathlib import Path
 
-from gaussian_splatting.train import *
-
-import torch
 import numpy as np
-from torchvision import transforms
-from sklearn.metrics import roc_auc_score, precision_recall_curve, roc_curve
-from scipy.ndimage import gaussian_filter
-
-# needed for PAD code
-from easydict import EasyDict
+import torch
 import yaml
+from easydict import EasyDict
+from torchvision import transforms
 
-classnames = ["01Gorilla", "02Unicorn", "03Mallard", "04Turtle", "05Whale", "06Bird", "07Owl", "08Sabertooth",
-              "09Swan", "10Sheep", "11Pig", "12Zalika", "13Pheonix", "14Elephant", "15Parrot", "16Cat", "17Scorpion",
-              "18Obesobeso", "19Bear", "20Puppy"]
+from common import io as common_io
+from common import paths
+from common import eval as common_eval
+from gaussian_splatting.arguments import ModelParams, OptimizationParams, PipelineParams
+from gaussian_splatting.train import training
+from gaussian_splatting.utils.general_utils import safe_state
+from pose_estimation import main_pose_estimation
+from utils_pose_est import ModelHelper, update_config
 
-pre_parser = ArgumentParser(description="Parameters of the LEGO training run")
-pre_parser.add_argument("-k", metavar="K", type=int, help="number of pose estimation steps", default=175)
-pre_parser.add_argument("-c", "-classname", metavar="c", type=str, help="current class to run experiments on",
-                        default="01Gorilla")
-pre_parser.add_argument("-wandb_config", metavar="WC", type=str, help="the wandb config to use", default="None")
-pre_parser.add_argument("-p", "-prefix", metavar="pf", type=str, help="prefix for the wandb run name", default="to_delete")
-pre_parser.add_argument("-seed", type=int, help="seed for random behavior", default=0)
-pre_parser.add_argument("-gauss_iters", type=int, help="number of training iterations for 3DGS", default=30000)
-pre_parser.add_argument("-wandb", type=int, help="whether we track with wandb", default=0)
-pre_parser.add_argument("-train", type=int, help="whether we train or look for a saved model", default=1)                   
-pre_parser.add_argument("-v", type=int, help="verbosity", default=0)                        
-pre_parser.add_argument("-data_path", type=str, help="path pointing towards the usable data set", default="MAD-Sim_3dgs/")                        
 
-lego_args = pre_parser.parse_args()
+def _atomic_json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(value, f, indent=2, ensure_ascii=False, default=str)
+        f.write("\n")
+    os.replace(tmp, path)
 
-data_base_dir = lego_args.data_path
 
-config = {
-    "k" : lego_args.k,
-    "classname" : lego_args.c,
-    "seed" : lego_args.seed,
-    "3dgs_iters" : lego_args.gauss_iters,
-    "prefix" : lego_args.p,
-    "wandb" : lego_args.wandb,
-    "train" : lego_args.train,
-    "data_dir" : data_base_dir,
-    "verbose" : lego_args.v != 0
-}
+def _atomic_npy(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("wb") as f:
+        np.save(f, value)
+    os.replace(tmp, path)
 
-projectname = config["prefix"]
-if config["wandb"] != 0:
-    run = wandb.init(project=projectname, config=config, name=f"{config['prefix']}_{config['classname']}")
 
-data_path = os.path.join(data_base_dir, config["classname"])
-result_dir = os.path.join(data_base_dir, f"results_{config['prefix']}_{config['seed']}", config["classname"])
-print("saving model to: ", result_dir)
-os.makedirs(result_dir, exist_ok=True)
+def _has_files(path):
+    return path.is_dir() and any(path.iterdir())
 
-if config["train"] != 0:
-    start = torch.cuda.Event(enable_timing=True)
-    end = torch.cuda.Event(enable_timing=True)
-    start.record()
-    
-    # Set up command line argument parser
-    training_args = ["-w", "--eval", "-s", data_path, "-m", result_dir, "--iterations", str(config["3dgs_iters"]), "--sh_degree", "0"]
-    print("training args: ", training_args)
-    parser = ArgumentParser(description="3DGS Training script parameters")
+
+def _metadata(directory, config, status, extra=None):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    meta_path = directory / "meta.json"
+    meta = common_io.validate_meta(directory, config)
+    if meta is None:
+        meta = common_io.write_meta(directory, **config)
+    meta["status"] = status
+    meta["updated_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if extra:
+        meta.update(extra)
+    _atomic_json(meta_path, meta)
+    return meta
+
+
+def _ensure_test_index(mad_root, cls):
+    rows = common_io.build_test_index(mad_root, cls)
+    if not rows:
+        raise RuntimeError(f"Indice test vuoto per {cls}: {mad_root}")
+    class_root = Path(mad_root) / cls
+    missing_masks = [row["mask_path"] for row in rows
+                     if row["mask_path"] and not (class_root / row["mask_path"]).is_file()]
+    if missing_masks:
+        raise FileNotFoundError(f"Maschere ground truth mancanti per {cls}: {missing_masks[:5]}")
+    index_path = Path("results") / "test_index" / f"{cls}.csv"
+    if index_path.exists():
+        existing = common_io.read_index(index_path)
+        if existing != rows:
+            raise RuntimeError(f"L'indice presente in {index_path} non corrisponde al MAD-Sim locale")
+    else:
+        common_io.write_index(index_path, rows)
+    return rows
+
+
+def _get_checkpoint(splat_dir, explicit_path, resume):
+    if explicit_path:
+        candidate = Path(explicit_path).expanduser().resolve()
+        base = Path(splat_dir).resolve()
+        if base not in candidate.parents:
+            raise ValueError("Il checkpoint di ripresa deve appartenere alla cartella di questa run")
+        if not candidate.is_file():
+            raise FileNotFoundError(f"Checkpoint non trovato: {candidate}")
+        return candidate
+    if not resume:
+        return None
+    candidates = []
+    for path in Path(splat_dir).glob("chkpnt*.pth"):
+        try:
+            iteration = int(path.stem.removeprefix("chkpnt"))
+        except ValueError:
+            continue
+        candidates.append((iteration, path.resolve()))
+    return max(candidates)[1] if candidates else None
+
+
+def _train_splat(args, data_path, splat_dir, start_checkpoint):
+    iterations = args.gauss_iters
+    save_iterations = sorted(set(i for i in (3000, 7000, 15000, iterations)
+                                  if 0 < i <= iterations))
+    checkpoint_iterations = sorted(set(i for i in (*args.checkpoint_iterations,)
+                                       if 0 < i < iterations))
+    if start_checkpoint is None and not checkpoint_iterations:
+        checkpoint_iterations = [min(15000, iterations)] if iterations > 1 else []
+
+    training_args = [
+        "-w", "--eval", "-s", str(data_path), "-m", str(splat_dir),
+        "--iterations", str(iterations), "--sh_degree", "0",
+        "--test_iterations", str(min(7000, iterations)), str(iterations),
+        "--save_iterations", *[str(x) for x in save_iterations],
+        "--checkpoint_iterations", *[str(x) for x in checkpoint_iterations],
+    ]
+    if start_checkpoint is not None:
+        training_args.extend(["--start_checkpoint", str(start_checkpoint)])
+
+    parser = argparse.ArgumentParser(description="3DGS training parameters")
     lp = ModelParams(parser)
     op = OptimizationParams(parser)
     pp = PipelineParams(parser)
-    parser.add_argument('--ip', type=str, default="127.0.0.1")
-    parser.add_argument('--port', type=int, default=6009)
-    parser.add_argument('--debug_from', type=int, default=-1)
-    parser.add_argument('--detect_anomaly', action='store_true', default=False)
-    parser.add_argument("--test_iterations", nargs="+", type=int, default=[7_000, config["3dgs_iters"]])
-    parser.add_argument("--save_iterations", nargs="+", type=int, default=[config["3dgs_iters"]])
+    parser.add_argument("--ip", type=str, default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=6009)
+    parser.add_argument("--debug_from", type=int, default=-1)
+    parser.add_argument("--detect_anomaly", action="store_true", default=False)
+    parser.add_argument("--test_iterations", nargs="+", type=int, default=[min(7000, iterations), iterations])
+    parser.add_argument("--save_iterations", nargs="+", type=int, default=save_iterations)
     parser.add_argument("--quiet", action="store_true")
-    parser.add_argument("--checkpoint_iterations", nargs="+", type=int, default=[])
-    parser.add_argument("--start_checkpoint", type=str, default = None)
-    args = parser.parse_args(training_args)
-    args.save_iterations.append(args.iterations)
+    parser.add_argument("--checkpoint_iterations", nargs="+", type=int, default=checkpoint_iterations)
+    parser.add_argument("--start_checkpoint", type=str, default=None)
+    train_args = parser.parse_args(training_args)
+    train_args.save_iterations = sorted(set(train_args.save_iterations + [train_args.iterations]))
 
-    print("Optimizing " + args.model_path)
-
-    # Initialize system state (RNG)
-    safe_state(args.quiet, config["seed"])
-    torch.autograd.set_detect_anomaly(args.detect_anomaly)
-    training(lp.extract(args), op.extract(args), pp.extract(args), args.test_iterations, args.save_iterations,
-             args.checkpoint_iterations, args.start_checkpoint, args.debug_from)
-    end.record()
+    print("training args:", training_args)
+    print("Optimizing", train_args.model_path)
+    safe_state(train_args.quiet, args.seed)
+    torch.autograd.set_detect_anomaly(train_args.detect_anomaly)
+    t0 = time.perf_counter()
+    training(lp.extract(train_args), op.extract(train_args), pp.extract(train_args),
+             train_args.test_iterations, train_args.save_iterations,
+             train_args.checkpoint_iterations, train_args.start_checkpoint,
+             train_args.debug_from)
     torch.cuda.synchronize()
-    train_time_millis = start.elapsed_time(end)
-    
-    if config["wandb"] != 0:
-        wandb.log({
-            "train_seconds" : train_time_millis / 1000
-        })
-        
-else:
-    if config["wandb"] != 0:
-        wandb.log({
-            "train_seconds" : 0
-        })
-    print("skipping training!")
-    
-from pose_estimation import main_pose_estimation
-from utils_pose_est import ModelHelper, update_config
-from aupro import calculate_au_pro_au_roc
+    return time.perf_counter() - t0
 
 
-test_images, reference_images, all_labels, gt_masks, times = main_pose_estimation(cur_class=config["classname"],
-                                                                                  model_dir_location=result_dir,
-                                                                                  k=config["k"], verbose=config["verbose"],
-                                                                                  data_dir=None)
+def _parse_args():
+    parser = argparse.ArgumentParser(description="SplatPose 3DGS training and test evaluation")
+    parser.add_argument("-k", metavar="K", type=int, default=175, help="pose refinement steps")
+    parser.add_argument("-c", "-classname", metavar="CLASS", type=str, default="02Unicorn",
+                        choices=paths.CLASSES)
+    parser.add_argument("-wandb_config", metavar="WC", type=str, default="None")
+    parser.add_argument("-p", "-prefix", metavar="PREFIX", type=str, default="default")
+    parser.add_argument("-seed", type=int, default=0)
+    parser.add_argument("-gauss_iters", type=int, default=30000)
+    parser.add_argument("-wandb", type=int, choices=(0, 1), default=0)
+    parser.add_argument("-train", type=int, choices=(0, 1), default=1,
+                        help="1 traina 3DGS; 0 riusa lo splat gia salvato")
+    parser.add_argument("-v", type=int, default=0, help="salva anche le visualizzazioni diagnostiche")
+    parser.add_argument("-data_path", type=str, default=None,
+                        help="root MAD-Sim_3dgs; default: $SPLATPOSE_ROOT/data/MAD-Sim_3dgs")
+    parser.add_argument("-run_name", type=str, default=None,
+                        help="nome univoco run; default: <prefix>_s<seed>")
+    parser.add_argument("-checkpoint_iterations", type=int, nargs="+", default=[3000, 7000, 15000],
+                        help="checkpoint riprendibili; i PLY ablation si salvano a 3k/7k/15k/finale")
+    parser.add_argument("-start_checkpoint", type=str, default=None,
+                        help="checkpoint locale della stessa run da cui riprendere")
+    parser.add_argument("-resume", action="store_true",
+                        help="consente di riprendere una run esistente e saltare gli artefatti pose gia salvati")
+    return parser.parse_args()
 
-if config["wandb"] != 0:
-    my_data = [[i, times[i]] for i in range(len(times))]
-    columns = ["index", "time_millis"]
-    cur_table = wandb.Table(data=my_data, columns=columns)
-    wandb.log({"time_millis": cur_table})
 
+def main():
+    args = _parse_args()
+    if args.gauss_iters <= 0 or args.k <= 0:
+        raise ValueError("gauss_iters e k devono essere positivi")
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA non disponibile: run fermata prima di creare output")
 
-with open("PAD_utils/config_effnet.yaml") as f:
-    mad_config = EasyDict(yaml.load(f, Loader=yaml.FullLoader))
-mad_config = update_config(mad_config)
-model = ModelHelper(mad_config.net)
-model.eval()
-model.cuda()
+    data_base_dir = paths.mad_3dgs_dir() if args.data_path is None else Path(args.data_path).expanduser()
+    data_path = data_base_dir / args.c
+    mad_root = paths.mad_dir()
+    if not data_path.is_dir():
+        raise FileNotFoundError(f"Dataset 3DGS per {args.c} non trovato: {data_path}")
+    if not (mad_root / args.c).is_dir():
+        raise FileNotFoundError(f"Dataset MAD-Sim per {args.c} non trovato: {mad_root / args.c}")
+    train_transforms = data_path / "transforms_train.json"
+    if not train_transforms.is_file():
+        raise FileNotFoundError(f"Manca {train_transforms}")
+    n_views = len(json.loads(train_transforms.read_text(encoding="utf-8"))["frames"])
+    run_name = args.run_name or f"{args.p}_s{args.seed}"
+    if not run_name or any(ch in run_name for ch in "/\\\\"):
+        raise ValueError("run_name deve essere un nome semplice, senza separatori di directory")
 
+    splat_dir = paths.splat_dir(run_name, args.c)
+    run_dir = paths.run_dir(run_name, args.c)
+    resume = args.resume or args.start_checkpoint is not None
+    if not resume and (_has_files(splat_dir) or _has_files(run_dir)):
+        raise FileExistsError(
+            f"Output gia esistente per {run_name}/{args.c}. Scegli un run_name nuovo o passa -resume."
+        )
+    if resume and not (splat_dir.exists() or run_dir.exists()):
+        raise FileNotFoundError("-resume richiesto ma non esistono artefatti della run")
+    if resume:
+        for directory in (splat_dir, run_dir):
+            meta_path = directory / "meta.json"
+            if not directory.is_dir():
+                raise FileNotFoundError(
+                    f"Directory necessaria al resume mancante: {directory}"
+                )
+            if not meta_path.is_file():
+                raise RuntimeError(
+                    f"Resume non sicuro: metadati mancanti in {meta_path}"
+                )
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError) as exc:
+                raise RuntimeError(
+                    f"Metadati non leggibili in {meta_path}: {exc}"
+                ) from exc
+            if not isinstance(meta, dict) or not meta.get("status"):
+                raise RuntimeError(
+                    f"Metadati incompleti o non validi in {meta_path}"
+                )
+            if meta["status"] == "complete":
+                raise RuntimeError(
+                    f"Run gia completa in {directory}; usare un run_name nuovo per un nuovo esperimento"
+                )
 
-# evaluation Code taken from PAD/MAD data set paper at https://github.com/EricLee0224/PAD
-criterion = torch.nn.MSELoss(reduction='none')
-tf_img = transforms.Compose([
-    transforms.ToPILImage(),
-    transforms.Resize(224),
-    transforms.ToTensor(),
-    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+    rows = _ensure_test_index(mad_root, args.c)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    run_index = run_dir / "test_index.csv"
+    if run_index.exists():
+        if common_io.read_index(run_index) != rows:
+            raise RuntimeError(f"L'indice presente in {run_index} non corrisponde al MAD-Sim locale")
+    else:
+        common_io.write_index(run_index, rows)
+    base_config = {
+        "run": run_name,
+        "class": args.c,
+        "gauss_iters": args.gauss_iters,
+        "k": args.k,
+        "n_views": n_views,
+        "seed": args.seed,
+        "wandb": bool(args.wandb),
+        "data_path": str(data_path.resolve()),
+        "mad_root": str(mad_root.resolve()),
+    }
+    # Validate both sides before changing either metadata file.
+    common_io.validate_meta(splat_dir, base_config)
+    common_io.validate_meta(run_dir, base_config)
+    _metadata(splat_dir, base_config, "started")
+    _metadata(run_dir, base_config, "started")
+
+    final_ply = paths.splat_ply(run_name, args.c, args.gauss_iters)
+    train_seconds = 0.0
+    should_train = args.train == 1 and not final_ply.is_file()
+    if args.train == 0 and not final_ply.is_file():
+        raise FileNotFoundError(f"-train 0 ma manca lo splat finale: {final_ply}")
+    if should_train:
+        checkpoint = _get_checkpoint(splat_dir, args.start_checkpoint, resume)
+        if resume and checkpoint is None:
+            raise FileNotFoundError(
+                f"Ripresa richiesta ma nessun chkpnt*.pth trovato in {splat_dir}; "
+                "se lo splat finale esiste, usa -train 0 -resume."
+            )
+        _metadata(splat_dir, base_config, "training")
+        _metadata(run_dir, base_config, "training")
+        print("Dataset 3DGS:", data_path)
+        print("Run:", run_name)
+        print("Splat output:", splat_dir)
+        train_seconds = _train_splat(args, data_path, splat_dir, checkpoint)
+        if not final_ply.is_file():
+            raise RuntimeError(f"Training terminato ma lo splat finale non esiste: {final_ply}")
+    else:
+        print("Training 3DGS saltato; splat finale presente:", final_ply)
+    _metadata(splat_dir, base_config, "training_complete", {"train_seconds": train_seconds})
+    _metadata(run_dir, base_config, "pose_running", {"train_seconds": train_seconds})
+
+    result = main_pose_estimation(
+        cur_class=args.c, model_dir_location=splat_dir, k=args.k, verbose=args.v != 0,
+        data_dir=mad_root, iteration=args.gauss_iters, return_details=True,
+        artifact_dir=run_dir, resume=resume,
+    )
+    test_images, reference_images, all_labels, gt_masks, _, pose_details = result
+    _atomic_npy(run_dir / "coarse_poses.npy", pose_details["coarse_poses"])
+    _atomic_npy(run_dir / "est_poses.npy", pose_details["est_poses"])
+    _metadata(splat_dir, base_config, "poses_complete")
+    _metadata(run_dir, base_config, "poses_complete")
+
+    with (Path("PAD_utils") / "config_effnet.yaml").open(encoding="utf-8") as f:
+        mad_config = EasyDict(yaml.load(f, Loader=yaml.FullLoader))
+    mad_config = update_config(mad_config)
+    model = ModelHelper(mad_config.net).eval().cuda()
+    normalize = transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+    criterion = torch.nn.MSELoss(reduction="none")
+
+    def load_model_image(path):
+        rgb = common_io.load_image(path, size=common_io.EVAL_SIZE)
+        chw = torch.from_numpy(np.moveaxis(rgb, 2, 0).copy()).float()
+        return normalize(chw).unsqueeze(0).cuda()
+
+    raw_maps, scoring_ms = [], []
+    for row_index, row in enumerate(rows):
+        image_path = mad_root / args.c / row["image_path"]
+        ref_path = run_dir / "refs" / f"{row_index:06d}.png"
+        if not image_path.is_file() or not ref_path.is_file():
+            raise FileNotFoundError(f"Input o render mancante: {image_path} / {ref_path}")
+        torch.cuda.synchronize()
+        score_start = time.perf_counter()
+        with torch.no_grad():
+            ref = load_model_image(ref_path)
+            rgb = load_model_image(image_path)
+            ref_feature = model(ref)
+            rgb_feature = model(rgb)
+            score = criterion(ref, rgb).sum(1, keepdim=True)
+            for layer in range(len(ref_feature)):
+                mse = criterion(ref_feature[layer], rgb_feature[layer]).sum(1, keepdim=True)
+                score += torch.nn.functional.interpolate(mse, size=common_io.EVAL_SIZE,
+                                                         mode="bilinear", align_corners=False)
+        torch.cuda.synchronize()
+        scoring_ms.append((time.perf_counter() - score_start) * 1000.0)
+        raw_maps.append(score[0, 0].cpu().numpy().astype(np.float32))
+
+    raw_maps = np.stack(raw_maps)
+    if raw_maps.shape != (len(rows), common_io.EVAL_SIZE, common_io.EVAL_SIZE):
+        raise RuntimeError(f"Shape mappe inattesa: {raw_maps.shape}")
+    common_io.save_maps(run_dir / "anomaly_maps.npy", raw_maps)
+    masks = np.stack([
+        common_io.load_mask((mad_root / args.c / row["mask_path"]) if row["mask_path"] else None,
+                            size=common_io.EVAL_SIZE)
+        for row in rows
     ])
-
-tf_mask = transforms.Compose([
-    transforms.ToPILImage(),
-    transforms.Resize(224, interpolation=transforms.InterpolationMode.NEAREST),
-    ])
-
-test_imgs = list()
-score_map_list=list()
-scores=list()
-pred_list=list()
-recon_imgs=list()
-with torch.no_grad():
-    for i in range(len(test_images)):
-        ref=tf_img(reference_images[i]).unsqueeze(0).cuda()
-        rgb=tf_img(test_images[i]).unsqueeze(0).cuda()
-        ref_feature=model(ref)
-        rgb_feature=model(rgb)
-        score = criterion(ref, rgb).sum(1, keepdim=True)
-        for i in range(len(ref_feature)):
-            s_act = ref_feature[i]
-            mse_loss = criterion(s_act, rgb_feature[i]).sum(1, keepdim=True)
-            score += torch.nn.functional.interpolate(mse_loss, size=224, mode='bilinear', align_corners=False)
-
-        score = score.squeeze(1).cpu().numpy()
-        for i in range(score.shape[0]):
-            score[i] = gaussian_filter(score[i], sigma=4)
-        recon_imgs.extend(rgb.cpu().numpy())
-        test_imgs.extend(ref.cpu().numpy())
-        scores.append(score)
-
-scores = np.asarray(scores).squeeze()
-max_anomaly_score = scores.max()
-min_anomaly_score = scores.min()
-scores = (scores - min_anomaly_score) / (max_anomaly_score - min_anomaly_score)
-gt_mask = np.concatenate([np.asarray(tf_mask(a))[None,...] for a in gt_masks], axis=0)
-precision, recall, thresholds = precision_recall_curve(gt_mask.flatten(), scores.flatten())
-a = 2 * precision * recall
-b = precision + recall
-f1 = np.divide(a, b, out=np.zeros_like(a), where=b != 0)
-threshold = thresholds[np.argmax(f1)]
-
-fpr, tpr, _ = roc_curve(gt_mask.flatten(), scores.flatten())
-per_pixel_rocauc = roc_auc_score(gt_mask.flatten(), scores.flatten())
-print('pixel ROCAUC: %.3f' % (per_pixel_rocauc))
-
-au_pro, au_roc, pro_curve, roc_curve = calculate_au_pro_au_roc(gt_mask, scores)
-print(f"aupro: {au_pro}. and other au_roc: {au_roc}")
-
-img_scores = scores.reshape(scores.shape[0], -1).max(axis=1)
-gt_list_isano = np.asarray(all_labels) != 0
-img_roc_auc = roc_auc_score(gt_list_isano, img_scores)
-print('image ROCAUC: %.3f' % (img_roc_auc))
-
-if config["wandb"] != 0:
-    wandb.log({
-        "avg_time" : np.mean(times),
-        "pixel_roc" : per_pixel_rocauc,
-        "image_roc" : img_roc_auc,
-        "aupro" : au_pro
+    defect_types = [row["defect_type"] for row in rows]
+    metrics = common_eval.evaluate(raw_maps, masks, defect_types)
+    metrics_payload = {
+        "run": run_name,
+        "class": args.c,
+        "gauss_iters": args.gauss_iters,
+        "k": args.k,
+        "seed": args.seed,
+        "n_views": n_views,
+        "metrics": metrics,
+    }
+    _atomic_json(run_dir / "metrics.json", metrics_payload)
+    _atomic_json(run_dir / "times.json", {
+        "train_seconds": train_seconds,
+        "coarse_ms": pose_details["coarse_ms"].tolist(),
+        "refinement_ms": pose_details["refinement_ms"].tolist(),
+        "scoring_ms": scoring_ms,
     })
 
+    results_csv = Path("results") / "p1_reproduction.csv"
+    existing = common_eval.read_results(results_csv) if results_csv.is_file() else []
+    duplicate = any(
+        row.get("class") == args.c and row.get("setting") == run_name
+        and row.get("value") == str(args.gauss_iters) and row.get("seed") == str(args.seed)
+        for row in existing
+    )
+    if not duplicate:
+        common_eval.append_results(results_csv, args.c, run_name, args.gauss_iters, args.seed, metrics)
 
+    if args.wandb:
+        import wandb
+        run = wandb.init(project=args.p, config=base_config, name=f"{run_name}_{args.c}")
+        wandb.log({"image_auroc": metrics["image_auroc"],
+                   "pixel_auroc": metrics["pixel_auroc"],
+                   "aupro": metrics.get("aupro"),
+                   "train_seconds": train_seconds})
+        run.finish()
+
+    summary = {key: metrics[key] for key in ("image_auroc", "pixel_auroc", "aupro", "n") if key in metrics}
+    _metadata(splat_dir, base_config, "complete", {"metrics": summary})
+    _metadata(run_dir, base_config, "complete", {"metrics": summary})
+    print("Artifacts:", run_dir)
+    print("Image AUROC:", metrics["image_auroc"])
+    print("Pixel AUROC:", metrics["pixel_auroc"])
+    print("AUPRO:", metrics.get("aupro"))
+    print("RUN COMPLETE")
+
+
+if __name__ == "__main__":
+    main()
