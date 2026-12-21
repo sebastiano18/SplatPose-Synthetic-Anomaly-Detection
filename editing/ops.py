@@ -35,8 +35,7 @@ def _surface_normals(points: np.ndarray, neighbors: int = 16) -> np.ndarray:
     return normals
 
 
-def select_local_group(model, rng: np.random.Generator, count: int, neighbors: int = 16,
-                       eligible_mask: np.ndarray | None = None):
+def select_local_group(model, rng: np.random.Generator, count: int, neighbors: int = 16):
     """Choose a reproducible surface seed and its nearest Gaussian centers."""
     xyz = model.get_xyz.detach().cpu().numpy()
     if not len(xyz):
@@ -45,11 +44,6 @@ def select_local_group(model, rng: np.random.Generator, count: int, neighbors: i
     # Prefer visible, non-transparent splats for a defect on the rendered surface.
     opacity = model.get_opacity.detach().reshape(-1).cpu().numpy()
     candidates = np.flatnonzero(opacity > 1e-4)
-    if eligible_mask is not None:
-        eligible_mask = np.asarray(eligible_mask, dtype=bool)
-        if eligible_mask.shape != (len(xyz),):
-            raise ValueError("eligible_mask must have one entry per Gaussian")
-        candidates = candidates[eligible_mask[candidates]]
     if not len(candidates):
         candidates = np.arange(len(xyz))
     seed_idx = int(rng.choice(candidates))
@@ -84,14 +78,7 @@ def apply_edit(model, defect_type: str, seed: int, *, count: int | None = None,
     fractions = {"Stains": 0.002, "Missing": missing_fraction, "Burrs": 0.008}
     default_count = max(4, round(total * fractions[defect_type]))
     group_count = count if count is not None else default_count
-    eligible = None
-    if defect_type == "Burrs":
-        source_opacity = model.get_opacity.detach().reshape(-1).cpu().numpy()
-        eligible = source_opacity > 0.5
-        if not np.any(eligible):
-            raise ValueError("Burrs needs at least one source Gaussian with opacity > 0.5")
-    selected, seed_idx, radius = select_local_group(
-        model, rng, group_count, neighbors, eligible_mask=eligible)
+    selected, seed_idx, radius = select_local_group(model, rng, group_count, neighbors)
     ids = torch.as_tensor(selected, dtype=torch.long, device=model.get_xyz.device)
     record = _edit_record(defect_type, seed, selected, seed_idx, {"radius": radius, "neighbors": neighbors})
     with torch.no_grad():
