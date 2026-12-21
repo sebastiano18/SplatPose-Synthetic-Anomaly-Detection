@@ -11,3 +11,9 @@ Solo metriche (CSV/JSON), formato in docs/DATA_CONTRACT.md §4. Niente immagini 
 | `p1/ablation.csv`, `views` | `views42_s0` (subset `MAD-Sim_Subsets/0.2_0`), `views105_s0` (`0.5_0`), `default_s0` per 210: per 42 e 105 splat nuovi (`splats/views*_s0`, 30k iterazioni, seed 0) e pose coarse ricalcolate con LoFTR sulle sole viste del subset; notebook `04_ablation_b4`, 20–21 dic 2026 |
 
 Le righe di default dell'ablation possono quindi differire un poco dalla riproduzione (16Cat 82,3 contro 81,0).
+
+## Estensioni (`ext/`)
+
+| File | Da dove viene |
+|---|---|
+| `ext/dinov2_*.csv` | B5, `extensions/dinov2/`: mappe di DINOv2 calcolate dai `refs/` delle run `a1_*` (main), delle run di B3/B4 (runs) e di `default_s0` con errori controllati (perturb); EfficientNet dalle mappe salvate dalle stesse run |
