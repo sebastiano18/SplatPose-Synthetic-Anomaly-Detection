@@ -1,2 +1,82 @@
 # detector/ — owner: D (Parte 3)
-Testa leggera su EfficientNet-B4 congelata: single-stream (immagine) vs two-stream (immagine + render + differenza). Training solo su sintetico, valutazione sul test set reale di MAD-Sim.
+
+Testa leggera su EfficientNet-B4 congelata: **single-stream** (solo immagine) vs **two-stream** (immagine + render + differenza). Training solo su sintetico, selezione solo sulla validation sintetica, valutazione sul test set reale di MAD-Sim con la stessa `common.eval.evaluate()` di SplatPose.
+
+Notebook: [`notebooks/04_detector.ipynb`](../notebooks/04_detector.ipynb) (Colab, T4). Test su CPU: `python -m pytest tests/test_detector.py`.
+
+## Moduli
+
+| File | Contenuto |
+|---|---|
+| `model.py` | backbone congelato (EfficientNet-B4 di SplatPose, blocchi 1/5/9/21, stride 2–16, canali 24/32/56/160) e testa |
+| `data.py` | `SyntheticDataset` (contratto §6), `Placeholder2DDataset` (D1), `MADTestDataset` (test reale + `refs` di A) |
+| `placeholder.py` | difetti 2D incollati sulle immagini di training: Stains, Missing, Burrs |
+| `train.py` | loss, training riprendibile, selezione del checkpoint sulla validation sintetica |
+| `infer.py` | mappe sul test reale, valutazione, righe in `results/p3/*.csv` |
+| `experiments.py` | Tab. 2, baseline 2D e le domande Q1–Q4 |
+| `report.py` | Tab. 2 (Markdown/LaTeX), tabelle per tipo, curva Q3, matrice Q4, figure qualitative |
+
+## Modello
+
+- **Backbone**: lo stesso modulo e gli stessi pesi ImageNet del `ModelHelper` di SplatPose (`PAD_utils/config_effnet.yaml`), costruito direttamente per non importare LoFTR. Congelato e sempre in `eval()`.
+- **Testa** (uguale per le due varianti): per ogni livello una 1×1 conv → 32 canali, upsampling a 112×112, concatenazione, due 3×3 conv (64 canali) + BN + ReLU, 1×1 conv → logit, upsampling a 224. Circa 120k parametri (single) e 137k (two).
+- **Input**: single-stream `f(I)`; two-stream `[f(I), f(R), |f(I) − f(R)|]` per livello. È l'unica differenza fra le due varianti.
+- **Loss**: focal (γ = 2) + Dice. Bias iniziale del logit a prior 0.01: i difetti coprono pochissimi pixel.
+- **Ottimizzazione**: AdamW, lr 1e-3, cosine, 30 epoche, batch 16, early stopping (patience 8), AMP.
+- **Mappa salvata**: sigmoide grezza a 224, senza filtro né normalizzazione. Filtro σ = 4 e score = max li applica `evaluate()`.
+
+## Dati di training
+
+- **Sintetico** (`synthetic/<dataset>/<classe>`, prodotto da C): split train/validation per `edit_id` già nell'`index.csv`.
+  - Riferimento: `ref_jitter.png` con probabilità 0.5, così la testa vede piccoli errori di posa come al test.
+  - **Coppie pulite**: con probabilità 0.25 un campione diventa (render pulito, render pulito con jitter, maschera vuota). È un negativo che insegna a ignorare le differenze che non sono difetti. In validation se ne aggiunge una per ogni vista.
+  - Viste con difetto invisibile (< 10 px): restano come negativi, con la loro maschera.
+  - Augmentation: flip orizzontale coerente su immagine/ref/maschera; piccola sfocatura o nitidezza e luminosità/contrasto sulla **sola** immagine, perché al test l'immagine è un render Blender nitido e il riferimento un render dello splat.
+- **Segnaposto 2D** (D1): difetti incollati sulle immagini di training di MAD (80 % delle immagini per il training, 20 % per la validation). Il riferimento è l'immagine pulita con spostamento ≤ 1.5 px, rotazione ≤ 1° e sfocatura leggera. Serve come baseline in più: **difetti 2D incollati vs difetti 3D dallo splat**.
+
+## Regole rispettate
+
+- Il test set di MAD serve **solo** per valutare: epoca, early stopping e iperparametri si scelgono sulla validation sintetica (media di Image AUROC, Pixel AUROC e Pixel AP).
+- Q1/Q2: la validation contiene gli stessi tipi del training; i tipi esclusi non si guardano mai.
+- Q3: si tengono edit interi (non viste sparse), così lo split per edit resta valido.
+
+## Output
+
+```
+$SPLATPOSE_ROOT/detector/<esperimento>/
+├── meta.json            # config completa, dati usati, commit, parametri addestrabili
+├── checkpoint.pt        # solo la testa, epoca migliore sulla validation sintetica
+├── history.json         # loss e metriche di validation per epoca
+├── done.json
+└── <classe>/{anomaly_maps.npy, metrics.json}
+results/p3/{tab2, q1_types, q2_leave_one_out, q3_size, q4_cross_object}.csv
+```
+
+Nomi degli esperimenti: `<dataset>_<single|two>_<classe>[_onlyStains|_without_Burrs|_n300]_s<seed>`, `2d_<mode>_<classe>_s<seed>`, `<dataset>_<mode>_without<classe>_s<seed>` (Q4, 3 → 1).
+
+Nei CSV, `setting@<tipo>` sono le metriche su immagini `good` + quel tipo reale (Q1, Q2).
+
+## Comandi
+
+```bash
+python -m detector.experiments splatpose                           # riga SplatPose della Tab. 2
+python -m detector.experiments twod                                # D1, baseline 2D
+python -m detector.experiments tab2 --dataset synth_v1             # Tab. 2
+python -m detector.experiments q1   --dataset synth_v1 --modes two
+python -m detector.experiments q2   --dataset synth_v1 --modes two
+python -m detector.experiments q3   --dataset synth_v1 --modes two
+python -m detector.experiments q4   --dataset synth_v1 --modes two
+```
+
+`--run` sceglie il run di SplatPose che fornisce i `refs` del test. Ogni classe ha il suo run (es. `a1_03mallard_30k_uint8_s0`), quindi:
+- il default `auto` prende, per ogni classe, l'unico `runs/*/<classe>` che contiene `refs/`, e si ferma se ne trova più di uno;
+- altrimenti si passa una mappa: `--run 02Unicorn=a1_02unicorn_30k_uint8_wsl_pose,03Mallard=a1_03mallard_30k_uint8_s0,...`;
+- oppure un solo nome, se vale per tutte le classi.
+
+Ogni comando salta quello che è già fatto e riprende un training interrotto dall'ultima epoca finita.
+
+## Dipendenze dagli altri
+
+- **A**: `runs/<run>/<classe>/refs/`, un run per classe, (la two-stream) e `anomaly_maps.npy` (riga SplatPose della Tab. 2). I `refs` si leggono sia come `000012.png` (pipeline di A) sia come `12.png` (contratto §4).
+- **C**: `synthetic/<dataset>/<classe>/` con `image`, `ref`, `ref_jitter`, `mask`, `edit.json` (campo `defect_type`). Per Q3 basta **un** dataset grande: `--edits 52 --views 24` dà ≈ 3700 viste per classe, ≈ 3000 nello split di train; la curva si ottiene sottocampionando edit interi (la variante `sizes` del generatore non serve).
+- **B6** (DINOv2 nella testa): aggiungere un backbone in `model.build_backbone` che restituisca una lista di mappe di feature; il resto non cambia.
