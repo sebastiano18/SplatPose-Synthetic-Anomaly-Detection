@@ -102,7 +102,7 @@ python -m extensions.dinov2.head all --classes 02Unicorn       # train + eval + 
 python -m extensions.dinov2.head report
 ```
 
-- **Dataset**: `--dataset auto` usa `synth_unicorn_v3`, `synth_mallard_final`, `synth_owl_final` e `synth_cat_final`. Devono essere gli stessi di D3.
+- **Dataset**: `--dataset auto` usa `synth_unicorn_v3`, `synth_mallard_v3`, `synth_owl_v3` e `synth_cat_v3`. Devono essere gli stessi di D3.
 - **Confronto alla pari**: una testa di D3 addestrata con altri dati, epoche o iperparametri non viene usata, e `status` dice cosa cambia. Non può però accorgersi di una modifica al codice di `detector/`: se cambia, vanno rifatte entrambe.
 - **Teste di D3 mancanti**: si addestrano comunque quelle DINOv2, e la valutazione si completa rieseguendo. Con `--train-effnet` si addestrano qui, in cartelle separate.
 - **Disconnessioni**: un training riparte dall'ultima epoca finita. Una cartella che non si può usare viene rinominata `_old<k>`, mai cancellata.

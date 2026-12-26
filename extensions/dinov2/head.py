@@ -55,9 +55,9 @@ MODES = ("single", "two")
 EFFNET, DINO = "effnet_b4", "dinov2_392"        # DINO: same size and blocks as b5.ROBUST_DINO
 BACKBONES = (EFFNET, DINO)
 
-# Final synthetic dataset of each class (C, notebooks/03_splat_editing.ipynb).
-DATASETS = {"02Unicorn": "synth_unicorn_v3", "03Mallard": "synth_mallard_final",
-            "07Owl": "synth_owl_final", "16Cat": "synth_cat_final"}
+# Synthetic dataset of each class: the ones the D3 heads on the Drive were trained on (26 Dec 2026).
+DATASETS = {"02Unicorn": "synth_unicorn_v3", "03Mallard": "synth_mallard_v3",
+            "07Owl": "synth_owl_v3", "16Cat": "synth_cat_v3"}
 
 # What must be equal for two heads to differ only in the backbone.
 SAME_CONFIG = ("width", "hidden", "epochs", "batch_size", "lr", "weight_decay", "focal_gamma", "dice_weight",
