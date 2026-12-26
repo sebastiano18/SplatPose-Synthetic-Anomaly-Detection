@@ -85,7 +85,10 @@ def build_backbone(name: str = "effnet_b4") -> FrozenBackbone:
         torch.manual_seed(0)
         net = TinyBackbone()
         return FrozenBackbone(net, [8, 8, 16, 16], name)
-    raise ValueError(f"unknown backbone {name!r} (expected 'effnet_b4' or 'tiny')")
+    if name.startswith("dinov2"):                      # task B6
+        from extensions.dinov2.backbone import build_dinov2_backbone
+        return build_dinov2_backbone(name)
+    raise ValueError(f"unknown backbone {name!r} (expected 'effnet_b4', 'dinov2_392', 'dinov2_224' or 'tiny')")
 
 
 def _conv_bn_relu(c_in, c_out, k):
@@ -106,7 +109,9 @@ class Head(nn.Module):
         nn.init.constant_(self.logit.bias, -math.log((1 - prior) / prior))
 
     def forward(self, feats, out_size):
-        size = feats[0].shape[-2:]
+        # Never coarser than half the output, the finest level of EfficientNet-B4 (stride 2): the
+        # patch grid of a ViT is much coarser, and every backbone must get the same head.
+        size = [max(f, o // 2) for f, o in zip(feats[0].shape[-2:], out_size)]
         x = torch.cat([F.interpolate(r(f), size=size, mode="bilinear", align_corners=False)
                        for r, f in zip(self.reduce, feats)], dim=1)
         x = self.logit(self.fuse(x))

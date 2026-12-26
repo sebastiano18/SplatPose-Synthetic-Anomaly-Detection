@@ -70,3 +70,41 @@ Con gli errori (image AUROC, fra parentesi il calo rispetto allo stesso metodo s
 - Sui disallineamenti grandi (spostamento ≥ 4–8 px, rotazione 5°, posa poco raffinata) DINOv2 perde circa la metà ed è migliore in assoluto; con gli errori piccoli del funzionamento normale (posa a 175 passi) resta sotto di circa 6 punti. Il calo minore vale in tutte e 4 le classi per spostamento di 8 px e rotazione di 5°, ma su Owl e Cat parte già basso.
 - Agli artefatti del render (sfocatura, 3DGS poco addestrato) DINOv2 è più sensibile.
 - In AUPRO i due metodi sono quasi pari (95.3 contro 94.7) e degradano allo stesso modo: la differenza sta nel punteggio dell'immagine (il massimo della mappa), che con DINOv2 è più rumoroso sulle immagini buone; la classe più colpita è Owl (75.7 contro 87.5).
+
+## `dinov2/head.py` — task B6: DINOv2 nella testa della Parte 3
+
+Domanda della consegna (estensione 2): le feature di un ViT aiutano la testa a passare dai difetti sintetici a quelli reali? E la rendono più robusta agli errori di posa e di render?
+
+Le teste sono quelle di `detector/` (single-stream e two-stream), con gli stessi dati sintetici, loss, epoche e seed: cambia **solo il backbone**, che resta congelato. Le teste EfficientNet-B4 sono quelle di D3, lette dal Drive e mai modificate.
+
+| File | Contenuto |
+|---|---|
+| `backbone.py` | DINOv2 come backbone di `detector.model.build_backbone`: `dinov2_392` (quello usato) e `dinov2_224` |
+| `head.py` | training, valutazione, errori controllati, riassunto → `results/ext/dinov2_head*.csv` |
+
+Scelte, fissate prima di vedere i risultati:
+
+- **Blocchi 3, 6, 9 e 12**, come in B5: quattro mappe di feature, quanti i livelli di EfficientNet.
+- **Stessi pixel in ingresso**: i due backbone vedono le stesse immagini a 224. `dinov2_392` le ingrandisce a 392 dentro la rete: le patch sono più fitte (28×28 invece di 16×16), ma non c'è dettaglio in più. In B5 invece il 392 partiva dalle immagini a risoluzione piena.
+- **Stessa testa**: le feature si fondono a 112×112 con entrambi i backbone. Per questo in `detector/model.py` la fusione non scende sotto metà dell'uscita; con EfficientNet-B4 non cambia nulla.
+- **Nessun iperparametro ritoccato** per DINOv2: valgono quelli di D3.
+
+| Comando | Cosa fa | CSV (`setting`, `value`) |
+|---|---|---|
+| `train` | allena le teste DINOv2 che mancano | |
+| `eval` | tutte le teste sul test reale, refs delle run `a1_*` | `dinov2_head.csv` (`<single o two>/<backbone>`, dataset); `dinov2_head_training.csv`: metriche sulla validation sintetica |
+| `perturb` | teste two-stream con gli errori di B5 sui refs di `default_s0` | `dinov2_head_perturb.csv` (`two/<backbone>`, errore) |
+
+```bash
+python -m extensions.dinov2.head status
+python -m extensions.dinov2.head check --classes 02Unicorn     # pochi passi veri: funziona? quanto dura?
+python -m extensions.dinov2.head all --classes 02Unicorn       # train + eval + perturb
+python -m extensions.dinov2.head report
+```
+
+- **Dataset**: `--dataset auto` usa `synth_unicorn_v3`, `synth_mallard_final`, `synth_owl_final` e `synth_cat_final`. Devono essere gli stessi di D3.
+- **Confronto alla pari**: una testa di D3 addestrata con altri dati, epoche o iperparametri non viene usata, e `status` dice cosa cambia. Non può però accorgersi di una modifica al codice di `detector/`: se cambia, vanno rifatte entrambe.
+- **Teste di D3 mancanti**: si addestrano comunque quelle DINOv2, e la valutazione si completa rieseguendo. Con `--train-effnet` si addestrano qui, in cartelle separate.
+- **Disconnessioni**: un training riparte dall'ultima epoca finita. Una cartella che non si può usare viene rinominata `_old<k>`, mai cancellata.
+
+Sul Drive: teste in `detector/<dataset>_<modo>_<classe>_<backbone>_s<seed>/`, mappe in `ext_dinov2/heads/<testa>/<refs>/<classe>/`. Notebook: `notebooks/06_dinov2_b6.ipynb`. Test su CPU: `tests/test_dinov2_head.py`.
