@@ -103,9 +103,11 @@ def read_edit_type(edit_dir: Path, edit_id: str) -> str:
 
 
 def limit_views(rows, max_views, seed):
-    """Keep about max_views views, taking whole edits in a random order (question Q3).
+    """Keep exactly max_views views for the learning curve of Q3.
 
-    Whole edits keep the train/validation split by edit intact.
+    Edits are taken whole in a random order; only the last one taken is cut to reach the
+    exact count (e.g. 100 views of 24-view edits: 4 whole edits plus 4 views of a fifth).
+    The rows all come from one split, so the train/validation split by edit is unaffected.
     """
     if max_views is None or len(rows) <= max_views:
         return rows

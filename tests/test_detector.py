@@ -35,9 +35,9 @@ def spot_mask(size, spot):
 
 # ---------------------------------------------------------------- fake data ----
 
-def make_synthetic(root, n_edits=6, n_views=3):
-    """synthetic/synth_t/<CLS> in the format of contract §6."""
-    out = root / "synthetic" / "synth_t" / CLS
+def make_synthetic(root, n_edits=6, n_views=3, cls=CLS, dataset="synth_t"):
+    """synthetic/<dataset>/<cls> in the format of contract §6."""
+    out = root / "synthetic" / dataset / cls
     rows = []
     edit_ids = [f"{t}_{i:05d}" for t in ("Stains", "Missing") for i in range(n_edits // 2)]
     val = io.split_by_edit(edit_ids, 0.2, 0)
@@ -63,9 +63,9 @@ def make_synthetic(root, n_edits=6, n_views=3):
     return out
 
 
-def make_mad_and_run(root, run="r"):
+def make_mad_and_run(root, run="r", cls=CLS):
     """MAD-Sim test/train folders, test_index.csv and SplatPose refs + maps."""
-    cdir = root / "data" / "MAD-Sim" / CLS
+    cdir = root / "data" / "MAD-Sim" / cls
     for i in range(6):
         io.save_image(cdir / "train" / "good" / f"{i:03d}.png", object_image(shift=i % 3))
     for i in range(4):
@@ -73,10 +73,10 @@ def make_mad_and_run(root, run="r"):
         spot = (45 + 5 * i, 60, 5)
         io.save_image(cdir / "test" / "Stains" / f"{i:03d}.png", object_image(spot=spot))
         io.save_soft_mask(cdir / "ground_truth" / "Stains" / f"{i:03d}_mask.png", spot_mask(120, spot))
-    rows = io.build_test_index(root / "data" / "MAD-Sim", CLS)
-    index = root / "test_index" / f"{CLS}.csv"
+    rows = io.build_test_index(root / "data" / "MAD-Sim", cls)
+    index = root / "test_index" / f"{cls}.csv"
     io.write_index(index, rows)
-    rdir = root / "runs" / run / CLS
+    rdir = root / "runs" / run / cls
     for n in range(len(rows)):
         io.save_image(rdir / "refs" / f"{n:06d}.png", object_image())
     io.save_maps(rdir / "anomaly_maps.npy", RNG.random((len(rows), 224, 224)))
@@ -87,8 +87,8 @@ def make_mad_and_run(root, run="r"):
 def shared(tmp_path, monkeypatch):
     monkeypatch.setenv("SPLATPOSE_ROOT", str(tmp_path))
     make_synthetic(tmp_path)
-    index = make_mad_and_run(tmp_path)
-    monkeypatch.setattr(ddata, "test_index_path", lambda cls: index)
+    make_mad_and_run(tmp_path)
+    monkeypatch.setattr(ddata, "test_index_path", lambda cls: tmp_path / "test_index" / f"{cls}.csv")
     monkeypatch.setattr(infer, "RESULTS", tmp_path / "results" / "p3")
     return tmp_path
 
@@ -188,6 +188,16 @@ def test_limit_views_keeps_whole_edits(shared):
     assert set(per_edit.values()) == {3}
 
 
+def test_limit_views_exact_count_when_not_a_multiple_of_the_views_per_edit(shared):
+    root = shared / "synthetic" / "synth_t" / CLS
+    ds = ddata.SyntheticDataset([root], None, max_views=7, clean_pairs="none")
+    assert len(ds.rows) == 7
+    per_edit = {}
+    for r in ds.rows:
+        per_edit[r["edit_id"]] = per_edit.get(r["edit_id"], 0) + 1
+    assert sorted(per_edit.values()) == [1, 3, 3]                       # only the last edit is cut
+
+
 def test_mad_test_dataset_alignment_and_refs(shared):
     ds = ddata.MADTestDataset(CLS, "r")
     assert [s["id"] for s in (ds[i] for i in range(len(ds)))] == [r["id"] for r in ds.rows]
@@ -252,11 +262,16 @@ def test_report_tables(shared):
                       "--backbone", "tiny", "--num-workers", "0", "--batch-size", "4"])
     md = report.table2(classes=(CLS,))
     assert "Unicorn" in md and "97.9" in md
-    assert "\\toprule" in report.table2(classes=(CLS,), fmt="latex")
+    latex = report.table2(classes=(CLS,), fmt="latex")
+    assert "\\toprule" in latex and "*" not in latex
+    assert "\\multicolumn{5}{l}{\\textit{Pixel AUROC}} \\\\" in latex
     assert md == report.table2(classes=(CLS,), datasets="synth_t")
     only_other = report.table2(classes=(CLS,), datasets=["other"])         # single / two filtered out
     assert only_other != md and "–" in only_other
     assert "Stains" in report.per_type_table("tab2.csv")
+    per_type = report.per_type_table("tab2.csv", datasets="synth_t")
+    assert "| two |" in per_type and "| splatpose |" in per_type             # one row per setting
+    assert "| two |" not in report.per_type_table("tab2.csv", datasets=["other"])
 
 
 def test_resolve_runs(shared):
@@ -282,3 +297,28 @@ def test_plot_examples(shared):
     rows = io.read_index(ddata.test_index_path(CLS))
     fig = report.plot_examples(CLS, [rows[0]["id"], rows[-1]["id"]], "r", {"two": f"synth_t_two_{CLS}_s0"})
     assert len(fig.axes) == 2 * 5 and "%" in fig.axes[3].texts[0].get_text()
+
+
+def test_resolve_datasets_and_label():
+    assert experiments.resolve_datasets("synth_v3", [CLS]) == {CLS: "synth_v3"}
+    assert experiments.resolve_datasets(f"{CLS}=a,03Mallard=b", [CLS, "03Mallard"]) == {CLS: "a", "03Mallard": "b"}
+    with pytest.raises(SystemExit):
+        experiments.resolve_datasets("03Mallard=b", [CLS])
+    assert experiments.dataset_label(["synth_owl_v3", "synth_mallard_v3", "synth_cat_v3"]) == "synth_mix_v3"
+    assert experiments.dataset_label(["synth_v1", "synth_v1"]) == "synth_v1"
+
+
+def test_per_class_datasets_tab2_and_q4(shared):
+    other = "03Mallard"
+    make_synthetic(shared, cls=other, dataset="synth_m")
+    make_mad_and_run(shared, cls=other)
+    base = ["--dataset", f"{CLS}=synth_t,{other}=synth_m", "--run", "r", "--classes", CLS, other,
+            "--epochs", "1", "--backbone", "tiny", "--num-workers", "0", "--batch-size", "4", "--modes", "two"]
+    experiments.main(["tab2", *base])
+    tab2 = {(r["class"], r["value"]) for r in _rows(shared / "results" / "p3" / "tab2.csv") if r["setting"] == "two"}
+    assert tab2 == {(CLS, "synth_t"), (other, "synth_m")}
+    experiments.main(["q4", *base])                                     # reuses the two heads above
+    rows = [r for r in _rows(shared / "results" / "p3" / "q4_cross_object.csv") if "@" not in r["setting"]]
+    assert len(rows) == 2 * 3
+    meta = json.loads((shared / "detector" / f"synth_m_two_without{CLS}_s0" / "meta.json").read_text())
+    assert meta["config"]["data"]["dataset"] == {other: "synth_m"}

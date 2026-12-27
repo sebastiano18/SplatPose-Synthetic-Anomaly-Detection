@@ -35,13 +35,9 @@ def table2(seed=0, settings=("splatpose", "single", "two"), fmt="markdown", clas
     datasets: synthetic dataset names whose single / two rows enter the table (e.g. the frozen
     version of every class); None keeps all of them, averaging versions of the same class.
     """
-    if isinstance(datasets, str):
-        datasets = [datasets]
-    rows = read("tab2.csv", seed)
+    rows = _chosen(read("tab2.csv", seed), datasets)
     val = defaultdict(list)                       # (class, setting) -> [(img, pix)]
     for r in rows:
-        if datasets is not None and r["setting"] in ("single", "two") and r["value"] not in datasets:
-            continue
         val[(r["class"], r["setting"])].append((float(r["image_auroc"]), float(r["pixel_auroc"])))
     names = {"splatpose": "SplatPose (ours)", "single": "Image only", "two": "Image + ref.",
              "single_2d": "Image only (2D)", "two_2d": "Image + ref. (2D)"}
@@ -62,27 +58,53 @@ def table2(seed=0, settings=("splatpose", "single", "two"), fmt="markdown", clas
     return _format(head, lines, fmt)
 
 
-def per_type_table(csv_name, seed=0, metric="image_auroc", fmt="markdown"):
-    """Rows (setting, value), columns: real defect types, averaged over classes (Q1, Q2)."""
-    rows = read(csv_name, seed)
+def _chosen(rows, datasets):
+    """Drop the single / two rows of tab2.csv trained on a synthetic version not in datasets."""
+    if datasets is None:
+        return rows
+    if isinstance(datasets, str):
+        datasets = [datasets]
+    return [r for r in rows if r["setting"].partition("@")[0] not in ("single", "two") or r["value"] in datasets]
+
+
+def per_type_table(csv_name, seed=0, metric="image_auroc", fmt="markdown", datasets=None):
+    """Rows: training setting, columns: real defect types, averaged over classes (Q1, Q2, Tab. 2).
+
+    Rows are (setting, value). In tab2.csv the value is the run or the dataset of each class,
+    so there rows are the setting alone, and datasets keeps the chosen synthetic versions as
+    in table2.
+    """
+    tab2 = csv_name == "tab2.csv"
+    rows = _chosen(read(csv_name, seed), datasets if tab2 else None)
     cells = defaultdict(list)
     keys = []
     for r in rows:
         base, _, dtype = r["setting"].partition("@")
-        key = (base, r["value"])
+        key = (base, "") if tab2 else (base, r["value"])
         if key not in keys:
             keys.append(key)
         cells[(key, dtype or "all")].append(float(r[metric]))
     cols = ["all", "Burrs", "Missing", "Stains"]
-    lines = [[f"{k[0]} · {k[1]}"] + [_cell(cells.get((k, c), [])) for c in cols] for k in keys]
+    lines = [[" · ".join(x for x in k if x)] + [_cell(cells.get((k, c), [])) for c in cols] for k in keys]
     return _format(["Training"] + cols, lines, fmt)
+
+
+def _section(line):
+    """A row like ["*Image AUROC*", "", ...] that names the metric of the rows below it."""
+    return line[0].startswith("*") and line[0].endswith("*") and not any(line[1:])
 
 
 def _format(head, lines, fmt):
     if fmt == "latex":
         out = [r"\begin{tabular}{l" + "c" * (len(head) - 1) + "}", r"\toprule",
                " & ".join(head) + r" \\", r"\midrule"]
-        out += [" & ".join(l) + r" \\" for l in lines]
+        for l in lines:
+            if _section(l):
+                if out[-1] != r"\midrule":
+                    out.append(r"\midrule")
+                out.append(rf"\multicolumn{{{len(head)}}}{{l}}{{\textit{{{l[0][1:-1]}}}}} \\")
+            else:
+                out.append(" & ".join(l) + r" \\")
         return "\n".join(out + [r"\bottomrule", r"\end{tabular}"])
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     return "\n".join(out + ["| " + " | ".join(l) + " |" for l in lines])

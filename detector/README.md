@@ -38,7 +38,7 @@ Notebook: [`notebooks/04_detector.ipynb`](../notebooks/04_detector.ipynb) (Colab
 
 - Il test set di MAD serve **solo** per valutare: epoca, early stopping e iperparametri si scelgono sulla validation sintetica (media di Image AUROC, Pixel AUROC e Pixel AP).
 - Q1/Q2: la validation contiene gli stessi tipi del training; i tipi esclusi non si guardano mai.
-- Q3: si tengono edit interi (non viste sparse), così lo split per edit resta valido.
+- Q3: si tengono edit interi in ordine casuale; solo l'ultimo viene tagliato per arrivare al numero esatto di viste (es. 100 = 4 edit interi da 24 viste + 4 viste del quinto).
 
 ## Output
 
@@ -52,7 +52,7 @@ $SPLATPOSE_ROOT/detector/<esperimento>/
 results/p3/{tab2, q1_types, q2_leave_one_out, q3_size, q4_cross_object}.csv
 ```
 
-Nomi degli esperimenti: `<dataset>_<single|two>_<classe>[_onlyStains|_without_Burrs|_n300]_s<seed>`, `2d_<mode>_<classe>_s<seed>`, `<dataset>_<mode>_without<classe>_s<seed>` (Q4, 3 → 1).
+Nomi degli esperimenti: `<dataset>_<single|two>_<classe>[_only_Stains|_without_Burrs|_n300]_s<seed>`, `2d_<mode>_<classe>_s<seed>`, `<dataset>_<mode>_without<classe>_s<seed>` (Q4, 3 → 1; con un dataset per classe il nome usa le parti comuni, es. `synth_mix_v3`).
 
 Nei CSV, `setting@<tipo>` sono le metriche su immagini `good` + quel tipo reale (Q1, Q2).
 
@@ -61,12 +61,15 @@ Nei CSV, `setting@<tipo>` sono le metriche su immagini `good` + quel tipo reale 
 ```bash
 python -m detector.experiments splatpose                           # riga SplatPose della Tab. 2
 python -m detector.experiments twod                                # D1, baseline 2D
-python -m detector.experiments tab2 --dataset synth_v1             # Tab. 2
-python -m detector.experiments q1   --dataset synth_v1 --modes two
-python -m detector.experiments q2   --dataset synth_v1 --modes two
-python -m detector.experiments q3   --dataset synth_v1 --modes two
-python -m detector.experiments q4   --dataset synth_v1 --modes two
+python -m detector.experiments tab2 --dataset $DS                  # Tab. 2
+python -m detector.experiments q1   --dataset $DS --modes two
+python -m detector.experiments q2   --dataset $DS --modes two
+python -m detector.experiments q3   --dataset $DS --modes two
+python -m detector.experiments q4   --dataset $DS --modes two
 ```
+
+`--dataset` è un solo nome valido per tutte le classi (es. `synth_v1`) oppure una mappa per classe, come quella dei dataset congelati:
+`DS=02Unicorn=synth_unicorn_v3,03Mallard=synth_mallard_v3,07Owl=synth_owl_v3,16Cat=synth_cat_v3`.
 
 `--run` sceglie il run di SplatPose che fornisce i `refs` del test. Ogni classe ha il suo run (es. `a1_03mallard_30k_uint8_s0`), quindi:
 - il default `auto` prende, per ogni classe, l'unico `runs/*/<classe>` che contiene `refs/`, e si ferma se ne trova più di uno;
