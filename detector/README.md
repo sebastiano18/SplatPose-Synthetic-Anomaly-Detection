@@ -56,6 +56,8 @@ Nomi degli esperimenti: `<dataset>_<single|two>_<classe>[_only_Stains|_without_B
 
 Nei CSV, `setting@<tipo>` sono le metriche su immagini `good` + quel tipo reale (Q1, Q2).
 
+Validation: pixel AUROC e AP sono calcolati in modo esatto (stessi valori di sklearn) ma con poca memoria (`train.pixel_metrics`): si ordinano solo i pixel normali e ogni pixel difettoso si colloca con una ricerca binaria. Serve per Q4 3 → 1, dove la validation ha 224M pixel e sklearn, che li ordina tutti insieme a un indice, esaurisce la RAM di Colab. Le metriche sul test reale non cambiano.
+
 ## Comandi
 
 ```bash

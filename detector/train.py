@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
-from sklearn.metrics import average_precision_score, roc_auc_score
+from sklearn.metrics import roc_auc_score
 from torch.utils.data import DataLoader
 
 from common import io
@@ -78,21 +78,54 @@ def predict(model: Detector, loader, device, amp=True):
     return np.concatenate(maps), np.concatenate(masks), types, ids
 
 
+def pixel_metrics(pos, neg):
+    """Exact pixel AUROC and average precision, the same values as sklearn's
+    roc_auc_score and average_precision_score (ties included).
+
+    pos, neg: scores of the defect and of the normal pixels. sklearn sorts every pixel
+    together with an int64 index, several times the size of the maps in RAM (the 3-object
+    validation of Q4, 224M pixels, does not fit in Colab). Here only the normal scores are
+    sorted, in place, and each defect score is placed among them by binary search.
+    """
+    neg.sort()
+    n_pos, n_neg = len(pos), len(neg)
+    below = np.searchsorted(neg, pos, side="left")              # normals strictly lower
+    ties = np.searchsorted(neg, pos, side="right") - below
+    auroc = float((below.sum() + 0.5 * ties.sum()) / (n_pos * n_neg))
+    # AP = sum over thresholds t (high to low) of (recall step) * precision(t); recall
+    # only moves at the distinct defect scores u, where tp = #pos >= u, fp = #neg >= u.
+    u, counts = np.unique(pos, return_counts=True)
+    tp = n_pos - np.cumsum(counts) + counts
+    fp = n_neg - np.searchsorted(neg, u, side="left")
+    ap = float((counts / n_pos * tp / (tp + fp)).sum())
+    return auroc, ap
+
+
 def validation_metrics(maps, masks, types):
     """Metrics on the synthetic validation split, used only for model selection.
 
     Same post-processing as common.eval (Gaussian sigma 4, image score = max), plus the
     pixel average precision, which is more informative than the AUROC for tiny defects.
+    The maps are smoothed in chunks and the pixel metrics use pixel_metrics, so the
+    memory stays small even for the 3-object validation of Q4.
     """
     from common.eval import image_scores, postprocess
-    smoothed = postprocess(maps)
     labels = np.array([t != "good" for t in types], dtype=int)
+    n_pos = int(masks.sum())
+    pos = np.empty(n_pos, np.float32)
+    neg = np.empty(masks.size - n_pos, np.float32)
+    scores, i_pos, i_neg = [], 0, 0
+    for i in range(0, len(maps), 64):
+        s, m = postprocess(maps[i:i + 64]), masks[i:i + 64]
+        scores.append(image_scores(s))
+        p, n = s[m], s[~m]
+        pos[i_pos:i_pos + len(p)], neg[i_neg:i_neg + len(n)] = p, n
+        i_pos, i_neg = i_pos + len(p), i_neg + len(n)
     out = {}
     if 0 < labels.sum() < len(labels):
-        out["image_auroc"] = float(roc_auc_score(labels, image_scores(smoothed)))
-    if masks.any():
-        out["pixel_auroc"] = float(roc_auc_score(masks.ravel(), smoothed.ravel()))
-        out["pixel_ap"] = float(average_precision_score(masks.ravel(), smoothed.ravel()))
+        out["image_auroc"] = float(roc_auc_score(labels, np.concatenate(scores)))
+    if 0 < n_pos < masks.size:
+        out["pixel_auroc"], out["pixel_ap"] = pixel_metrics(pos, neg)
     keys = [k for k in ("image_auroc", "pixel_auroc", "pixel_ap") if k in out]
     out["score"] = float(np.mean([out[k] for k in keys])) if keys else 0.0
     return out

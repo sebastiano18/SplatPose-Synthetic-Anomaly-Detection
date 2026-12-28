@@ -322,3 +322,28 @@ def test_per_class_datasets_tab2_and_q4(shared):
     assert len(rows) == 2 * 3
     meta = json.loads((shared / "detector" / f"synth_m_two_without{CLS}_s0" / "meta.json").read_text())
     assert meta["config"]["data"]["dataset"] == {other: "synth_m"}
+
+
+def test_pixel_metrics_equal_sklearn():
+    """The low-memory pixel metrics (needed for the 3-object validation of Q4) give exactly
+    sklearn's values, ties included, and validation_metrics matches the direct computation.
+    sklearn gets float64 scores: on float32 its average precision is off by ~1e-8."""
+    from sklearn.metrics import average_precision_score, roc_auc_score
+    from common.eval import image_scores, postprocess
+    from detector import train
+    rng = np.random.default_rng(1)
+    for _ in range(5):
+        y = rng.random(5000) < 0.05
+        s = np.round(rng.random(5000) * 0.7 + y * 0.3, 2).astype(np.float32)   # many ties
+        auroc, ap = train.pixel_metrics(s[y].copy(), s[~y].copy())
+        assert abs(auroc - roc_auc_score(y, s.astype(np.float64))) < 1e-12
+        assert abs(ap - average_precision_score(y, s.astype(np.float64))) < 1e-12
+    masks = np.zeros((150, 32, 32), bool)
+    masks[::2, 10:16, 10:18] = True
+    maps = np.clip(rng.random((150, 32, 32)) * 0.6 + masks * 0.3, 0, 1).astype(np.float32)
+    types = ["Stains" if i % 2 == 0 else "good" for i in range(150)]
+    out = train.validation_metrics(maps, masks, types)
+    smoothed = postprocess(maps).astype(np.float64)
+    assert abs(out["image_auroc"] - roc_auc_score([t != "good" for t in types], image_scores(smoothed))) < 1e-12
+    assert abs(out["pixel_auroc"] - roc_auc_score(masks.ravel(), smoothed.ravel())) < 1e-12
+    assert abs(out["pixel_ap"] - average_precision_score(masks.ravel(), smoothed.ravel())) < 1e-12
