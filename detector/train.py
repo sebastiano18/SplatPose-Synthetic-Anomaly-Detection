@@ -62,19 +62,27 @@ def segmentation_loss(logits, target, cfg: TrainConfig):
 # ------------------------------------------------------------- evaluate ----
 
 @torch.no_grad()
-def predict(model: Detector, loader, device, amp=True):
-    """Sigmoid maps (N, H, W) float32, masks (N, H, W) bool, defect types, ids, mean loss."""
+def predict_batches(model: Detector, loader, device, amp=True):
+    """Yield, batch by batch, sigmoid maps (B, H, W) float32, masks (B, H, W) bool,
+    defect types, ids."""
     model.eval()
-    maps, masks, types, ids = [], [], [], []
     for batch in loader:
         image = batch["image"].to(device, non_blocking=True)
         ref = batch["ref"].to(device, non_blocking=True) if model.mode == "two" else None
         with torch.autocast(device_type=device.type, enabled=amp and device.type == "cuda"):
             logits = model(image, ref)
-        maps.append(torch.sigmoid(logits.float())[:, 0].cpu().numpy())
-        masks.append(batch["mask"][:, 0].numpy() > 0.5)
-        types.extend(batch["defect_type"])
-        ids.extend(batch["id"])
+        yield (torch.sigmoid(logits.float())[:, 0].cpu().numpy(), batch["mask"][:, 0].numpy() > 0.5,
+               list(batch["defect_type"]), list(batch["id"]))
+
+
+def predict(model: Detector, loader, device, amp=True):
+    """Sigmoid maps (N, H, W) float32, masks (N, H, W) bool, defect types, ids."""
+    maps, masks, types, ids = [], [], [], []
+    for m, k, t, i in predict_batches(model, loader, device, amp):
+        maps.append(m)
+        masks.append(k)
+        types.extend(t)
+        ids.extend(i)
     return np.concatenate(maps), np.concatenate(masks), types, ids
 
 
@@ -106,25 +114,39 @@ def validation_metrics(maps, masks, types):
 
     Same post-processing as common.eval (Gaussian sigma 4, image score = max), plus the
     pixel average precision, which is more informative than the AUROC for tiny defects.
-    The maps are smoothed in chunks and the pixel metrics use pixel_metrics, so the
-    memory stays small even for the 3-object validation of Q4.
+    """
+    return _validation_from_batches(
+        (maps[i:i + 64], masks[i:i + 64], types[i:i + 64]) for i in range(0, len(maps), 64))
+
+
+def _validation_from_batches(batches, n_pixels=None):
+    """validation_metrics on (maps, masks, types) chunks, without keeping the maps.
+
+    The smoothing and the image score are per map, so chunks give the same result. Only
+    the smoothed scores of the normal pixels are kept (one float32 each, preallocated
+    when n_pixels is given): the 3-object validation of Q4 (224M pixels) fits in Colab RAM.
     """
     from common.eval import image_scores, postprocess
-    labels = np.array([t != "good" for t in types], dtype=int)
-    n_pos = int(masks.sum())
-    pos = np.empty(n_pos, np.float32)
-    neg = np.empty(masks.size - n_pos, np.float32)
-    scores, i_pos, i_neg = [], 0, 0
-    for i in range(0, len(maps), 64):
-        s, m = postprocess(maps[i:i + 64]), masks[i:i + 64]
+    labels, scores, pos, neg, i_neg = [], [], [], None, 0
+    for maps, masks, types in batches:
+        s = postprocess(maps)
+        labels.extend(t != "good" for t in types)
         scores.append(image_scores(s))
-        p, n = s[m], s[~m]
-        pos[i_pos:i_pos + len(p)], neg[i_neg:i_neg + len(n)] = p, n
-        i_pos, i_neg = i_pos + len(p), i_neg + len(n)
+        pos.append(s[masks])
+        n = s[~masks]
+        if neg is None or i_neg + len(n) > len(neg):
+            grown = np.empty(max(n_pixels or 0, 2 * (i_neg + len(n))), np.float32)
+            if neg is not None:
+                grown[:i_neg] = neg[:i_neg]
+            neg = grown
+        neg[i_neg:i_neg + len(n)] = n
+        i_neg += len(n)
+    labels, pos = np.array(labels, dtype=int), np.concatenate(pos) if pos else np.empty(0, np.float32)
+    neg = neg[:i_neg] if neg is not None else np.empty(0, np.float32)
     out = {}
     if 0 < labels.sum() < len(labels):
         out["image_auroc"] = float(roc_auc_score(labels, np.concatenate(scores)))
-    if 0 < n_pos < masks.size:
+    if len(pos) and len(neg):
         out["pixel_auroc"], out["pixel_ap"] = pixel_metrics(pos, neg)
     keys = [k for k in ("image_auroc", "pixel_auroc", "pixel_ap") if k in out]
     out["score"] = float(np.mean([out[k] for k in keys])) if keys else 0.0
@@ -204,8 +226,9 @@ def fit(cfg: TrainConfig, train_ds, val_ds, out_dir, device=None, log=print):
             losses.append(loss.item())
         sched.step()
 
-        maps, masks, types, _ = predict(model, val_loader, device, cfg.amp)
-        val = validation_metrics(maps, masks, types)
+        val = _validation_from_batches(
+            ((m, k, t) for m, k, t, _ in predict_batches(model, val_loader, device, cfg.amp)),
+            n_pixels=len(val_ds) * io.EVAL_SIZE ** 2)
         row = {"epoch": epoch, "train_loss": float(np.mean(losses)), "seconds": round(time.time() - t0, 1),
                **{f"val_{k}": v for k, v in val.items()}}
         history.append(row)

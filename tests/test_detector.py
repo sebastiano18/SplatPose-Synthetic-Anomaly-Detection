@@ -347,3 +347,5 @@ def test_pixel_metrics_equal_sklearn():
     assert abs(out["image_auroc"] - roc_auc_score([t != "good" for t in types], image_scores(smoothed))) < 1e-12
     assert abs(out["pixel_auroc"] - roc_auc_score(masks.ravel(), smoothed.ravel())) < 1e-12
     assert abs(out["pixel_ap"] - average_precision_score(masks.ravel(), smoothed.ravel())) < 1e-12
+    batches = ((maps[i:i + 16], masks[i:i + 16], types[i:i + 16]) for i in range(0, 150, 16))
+    assert train._validation_from_batches(batches, n_pixels=10) == out   # streamed, buffer grows
