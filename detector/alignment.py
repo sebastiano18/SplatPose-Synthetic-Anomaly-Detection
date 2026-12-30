@@ -13,6 +13,9 @@ D  shift         every reference moved by s pixels: image AUROC of the head and 
                  SplatPose rule, recomputed on the same moved references
 E  training      the same misalignment on the training pairs (ref vs ref_jitter of the
                  synthetic views) against the one met at test time
+F  appearance    colour difference between image and reference inside the object, away
+                 from the contour: on good test images against the score, and in the
+                 training pairs (image vs ref, defect excluded) against the test
 
 The silhouette is the set of pixels whose colour differs from the median colour of the
 image border (uniform backgrounds). The figure of section 9 shows it, to check it by eye.
@@ -27,7 +30,7 @@ from torch.utils.data import DataLoader, Dataset
 from common import eval as ceval
 from common import io, paths
 from common.eval import image_scores, postprocess
-from detector.data import MADTestDataset, _preload, _sample
+from detector.data import MADTestDataset, _load_rgb, _preload, _sample, photometric
 from detector.model import IMAGENET_MEAN, IMAGENET_STD
 from detector.train import load_model, predict
 
@@ -194,3 +197,74 @@ def training_misalignment(dataset, cls, n=300, seed=0):
         return 1 - iou(silhouette(io.load_image(d / "ref.png")), silhouette(io.load_image(d / "ref_jitter.png")))
 
     return np.array(_preload(load, [rows[k] for k in pick], what="training pairs"))
+
+
+# ------------------------------------------------------------------- F ----
+
+def interior(sil_a, sil_b, width=BAND):
+    """Inside both silhouettes and at least `width` pixels from their contours, so that
+    the misalignment of B-E does not enter the measure."""
+    return ndimage.binary_erosion(sil_a & sil_b, iterations=width)
+
+
+def appearance_gap(image, ref, region):
+    """Mean absolute colour difference in [0, 1] (mean over RGB) inside region."""
+    if not region.any():
+        return float("nan")
+    d = np.abs(np.asarray(image, np.float32) - np.asarray(ref, np.float32)).mean(axis=2) / 255.0
+    return float(d[region].mean())
+
+
+def good_appearance(test_ds, sil_photo, sil_ref):
+    """Appearance gap (photo vs reference) of every good test image, in test order."""
+    good = np.flatnonzero(np.asarray(test_ds.defect_types) == "good")
+    return np.array([appearance_gap(test_ds.cache[k][0], test_ds.cache[k][1],
+                                    interior(sil_photo[k], sil_ref[k])) for k in good])
+
+
+def appearance_link(raw_maps, types, gaps, sil_photo, sil_ref):
+    """F on the good test images (gaps from good_appearance).
+
+    appearance_gap: median colour difference inside the object;
+    spearman:       correlation between that difference and the image score;
+    max_inside:     share of good images whose maximum lies inside the object interior;
+    inside_area:    mean share of the image covered by the interior (the chance level).
+    """
+    good = np.flatnonzero(np.asarray(types) == "good")
+    smoothed = postprocess(np.asarray(raw_maps)[good])
+    scores = image_scores(smoothed)
+    ok = ~np.isnan(gaps)
+    rho, p = stats.spearmanr(gaps[ok], scores[ok])
+    on, area = [], []
+    for j, k in enumerate(good):
+        inside = interior(sil_photo[k], sil_ref[k])
+        y, x = np.unravel_index(smoothed[j].argmax(), smoothed[j].shape)
+        on.append(inside[y, x])
+        area.append(inside.mean())
+    return {"appearance_gap": float(np.nanmedian(gaps)), "spearman": float(rho), "p_value": float(p),
+            "max_inside": float(np.mean(on)), "inside_area": float(np.mean(area))}
+
+
+def training_appearance(dataset, cls, n=300, seed=0):
+    """Appearance gap of n random synthetic training views, image.png vs ref.png (the
+    same pose), on the object interior minus the defect mask widened by BAND.
+
+    Returns (plain, augmented): augmented applies the photometric change of training to
+    the image, so it is the difference the head actually saw on non-defective pixels.
+    """
+    root = paths.synth_dir(dataset, cls)
+    rows = [r for r in io.read_index(root / "index.csv") if r["split"] == "train"]
+    pick = np.random.default_rng(seed).choice(len(rows), min(n, len(rows)), replace=False)
+
+    def load(item):
+        k, r = item
+        d = root / r["edit_id"] / r["view_id"]
+        image, ref = _load_rgb(d / "image.png"), _load_rgb(d / "ref.png")
+        defect = ndimage.binary_dilation(io.load_mask(d / "mask.png", image.shape[0], soft=True),
+                                         iterations=BAND)
+        inside = interior(silhouette(image), silhouette(ref)) & ~defect
+        aug = photometric(image, np.random.default_rng([seed, int(k)]))
+        return appearance_gap(image, ref, inside), appearance_gap(aug, ref, inside)
+
+    out = np.array(_preload(load, [(k, rows[k]) for k in pick], what="training pairs"))
+    return out[:, 0], out[:, 1]

@@ -384,3 +384,20 @@ def test_alignment_checks_run(shared):
         got["splatpose", 0]["pixel_auroc"] != got["splatpose", 8]["pixel_auroc"]
     e = alignment.training_misalignment("synth_t", CLS, n=4)
     assert len(e) == 4 and (e > 0).all()                                      # ref_jitter is shifted by 1 px
+    gaps = alignment.good_appearance(ds, sil_photo, sil_ref)
+    assert len(gaps) == ds.defect_types.count("good") and np.nanmax(gaps) < 0.01  # refs are exact here
+    f = alignment.appearance_link(head, ds.defect_types, gaps, sil_photo, sil_ref)
+    assert 0 <= f["max_inside"] <= 1 and 0 < f["inside_area"] < 1
+    plain, aug = alignment.training_appearance("synth_t", CLS, n=4)
+    assert len(plain) == len(aug) == 4
+
+
+def test_alignment_appearance_gap():
+    from detector import alignment
+    img = (object_image() * 255).astype(np.uint8)
+    sil = alignment.silhouette(img)
+    inside = alignment.interior(sil, sil)
+    assert inside.sum() < sil.sum() and inside[60, 60]
+    darker = (img.astype(int) - 20 * sil[..., None]).clip(0, 255).astype(np.uint8)
+    assert alignment.appearance_gap(img, img, inside) == 0
+    assert abs(alignment.appearance_gap(darker, img, inside) - 20 / 255) < 1e-6
