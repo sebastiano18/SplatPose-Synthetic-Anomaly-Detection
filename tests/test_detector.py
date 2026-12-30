@@ -349,3 +349,38 @@ def test_pixel_metrics_equal_sklearn():
     assert abs(out["pixel_ap"] - average_precision_score(masks.ravel(), smoothed.ravel())) < 1e-12
     batches = ((maps[i:i + 16], masks[i:i + 16], types[i:i + 16]) for i in range(0, 150, 16))
     assert train._validation_from_batches(batches, n_pixels=10) == out   # streamed, buffer grows
+
+
+def test_alignment_silhouette_iou_and_shift():
+    from detector import alignment
+    img = (object_image() * 255).astype(np.uint8)
+    sil = alignment.silhouette(img)
+    assert sil[60, 60] and not sil[5, 5] and abs(sil.sum() - 60 * 60) < 120
+    moved = alignment.shift_refs([img], 4)[0]
+    assert alignment.shift_refs([img], 0)[0].tobytes() == img.tobytes()
+    assert 0.8 < alignment.iou(sil, alignment.silhouette(moved)) < 1.0
+    band = alignment.mismatch_band(sil, alignment.silhouette(moved))
+    assert band.any() and not band[60, 60]
+
+
+def test_alignment_checks_run(shared):
+    """A-E on the fake data: the recomputed head reproduces its saved maps, and moving
+    the reference changes the SplatPose rule."""
+    from detector import alignment
+    experiments.main(["tab2", "--dataset", "synth_t", "--classes", CLS, "--epochs", "1", "--modes", "two",
+                      "--backbone", "tiny", "--num-workers", "0", "--batch-size", "4"])
+    exp = f"synth_t_two_{CLS}_s0"
+    ds = ddata.MADTestDataset(CLS, "r")
+    sil_photo, sil_ref = alignment.silhouettes_of(ds)
+    head = infer.load_detector_maps(exp, CLS)
+    a = alignment.false_alarms(head, ds.defect_types)
+    assert 0 <= a["good_above_median_defect"] <= 1
+    c = alignment.alignment_link(head, ds.defect_types, sil_photo, sil_ref)
+    assert c["misalignment"] < 0.01 and 0 <= c["max_on_mismatch"] <= 1      # refs are exact here
+    rows = alignment.shift_experiment(CLS, "r", exp, shifts=(0, 8), test_ds=ds)
+    got = {(r["method"], r["shift"]): r for r in rows}
+    assert abs(got["head", 0]["image_auroc"] - got["head_saved", 0]["image_auroc"]) < 1e-6
+    assert got["splatpose", 0]["image_auroc"] != got["splatpose", 8]["image_auroc"] or \
+        got["splatpose", 0]["pixel_auroc"] != got["splatpose", 8]["pixel_auroc"]
+    e = alignment.training_misalignment("synth_t", CLS, n=4)
+    assert len(e) == 4 and (e > 0).all()                                      # ref_jitter is shifted by 1 px

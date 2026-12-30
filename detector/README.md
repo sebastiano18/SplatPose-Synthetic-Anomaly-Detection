@@ -15,6 +15,7 @@ Notebook: [`notebooks/04_detector.ipynb`](../notebooks/04_detector.ipynb) (Colab
 | `infer.py` | mappe sul test reale, valutazione, righe in `results/p3/*.csv` |
 | `experiments.py` | Tab. 2, baseline 2D e le domande Q1–Q4 |
 | `report.py` | Tab. 2 (Markdown/LaTeX), tabelle per tipo, curva Q3, matrice Q4, figure qualitative |
+| `alignment.py` | analisi del divario con SplatPose su Owl e Cat (notebook §9): falsi allarmi, allineamento delle sagome foto/riferimento, riferimento spostato, disallineamento visto in training. Solo analisi, nessun training |
 
 ## Modello
 

@@ -1,0 +1,196 @@
+"""Why the two-stream head loses more than SplatPose on Owl and Cat (notebook section 9).
+
+Analysis only: nothing here trains or selects a model. Every check reads files that
+already exist: the MAD-Sim test images, the references and raw maps of the SplatPose
+runs of Tab. 2, the raw maps of the Tab. 2 heads and the synthetic training views.
+
+A  false alarms  share of good test images that score above the median defective one
+B  alignment     IoU between the object silhouette in the test photo and in its
+                 reference (MAD-Sim gives no test poses, so it is measured on the images)
+C  link          on good images: Spearman correlation between misalignment and score,
+                 and share of images whose maximum falls where the silhouettes disagree
+D  shift         every reference moved by s pixels: image AUROC of the head and of the
+                 SplatPose rule, recomputed on the same moved references
+E  training      the same misalignment on the training pairs (ref vs ref_jitter of the
+                 synthetic views) against the one met at test time
+
+The silhouette is the set of pixels whose colour differs from the median colour of the
+image border (uniform backgrounds). The figure of section 9 shows it, to check it by eye.
+"""
+import numpy as np
+import torch
+import torch.nn.functional as F
+from scipy import ndimage, stats
+from sklearn.metrics import roc_auc_score
+from torch.utils.data import DataLoader, Dataset
+
+from common import eval as ceval
+from common import io, paths
+from common.eval import image_scores, postprocess
+from detector.data import MADTestDataset, _preload, _sample
+from detector.model import IMAGENET_MEAN, IMAGENET_STD
+from detector.train import load_model, predict
+
+SHIFTS = (0, 2, 4, 8)   # pixels at 224 x 224
+BAND = 4                # the evaluation smooths with sigma 4: a boundary error spreads this far
+
+
+# ------------------------------------------------------------ silhouettes ----
+
+def silhouette(img, thr=0.08, border=4):
+    """Object mask of an (H, W, 3) image, uint8 or float in [0, 1], on a uniform background."""
+    img = np.asarray(img, np.float32)
+    if img.max() > 1.0:
+        img = img / 255.0
+    edge = np.concatenate([img[:border].reshape(-1, 3), img[-border:].reshape(-1, 3),
+                           img[:, :border].reshape(-1, 3), img[:, -border:].reshape(-1, 3)])
+    fg = np.abs(img - np.median(edge, axis=0)).max(axis=2) > thr
+    return ndimage.binary_fill_holes(ndimage.binary_opening(fg))
+
+
+def iou(a, b):
+    union = np.logical_or(a, b).sum()
+    return float(np.logical_and(a, b).sum() / union) if union else 1.0
+
+
+def mismatch_band(a, b, width=BAND):
+    """Where the two silhouettes disagree, widened by the smoothing of the evaluation."""
+    return ndimage.binary_dilation(a ^ b, iterations=width)
+
+
+def silhouettes_of(test_ds: MADTestDataset):
+    """Silhouettes of every test photo and of its reference, (N, H, W) bool each."""
+    photo = np.stack([silhouette(c[0]) for c in test_ds.cache])
+    ref = np.stack([silhouette(c[1]) for c in test_ds.cache])
+    return photo, ref
+
+
+# ------------------------------------------------------------ A, B and C ----
+
+def false_alarms(raw_maps, types):
+    """A: image AUROC and share of good images above the median defective image."""
+    scores = image_scores(postprocess(raw_maps))
+    good = np.asarray(types) == "good"
+    return {"image_auroc": float(roc_auc_score(~good, scores)),
+            "good_above_median_defect": float((scores[good] > np.median(scores[~good])).mean())}
+
+
+def alignment_link(raw_maps, types, sil_photo, sil_ref):
+    """B and C on the good test images.
+
+    misalignment: 1 - IoU of the silhouettes (median over the good images);
+    spearman:     correlation between misalignment and image score;
+    max_on_mismatch: share of good images whose maximum lies in the mismatch band;
+    mismatch_area:   mean share of the image covered by the band (the chance level).
+    """
+    good = np.flatnonzero(np.asarray(types) == "good")
+    smoothed = postprocess(np.asarray(raw_maps)[good])
+    scores = image_scores(smoothed)
+    mis = np.array([1 - iou(sil_photo[k], sil_ref[k]) for k in good])
+    rho, p = stats.spearmanr(mis, scores)
+    on, area = [], []
+    for j, k in enumerate(good):
+        band = mismatch_band(sil_photo[k], sil_ref[k])
+        y, x = np.unravel_index(smoothed[j].argmax(), smoothed[j].shape)
+        on.append(band[y, x])
+        area.append(band.mean())
+    return {"misalignment": float(np.median(mis)), "spearman": float(rho), "p_value": float(p),
+            "max_on_mismatch": float(np.mean(on)), "mismatch_area": float(np.mean(area))}
+
+
+# ------------------------------------------------------------------- D ----
+
+def shift_refs(refs, s, seed=0):
+    """Every reference moved by s pixels in a random direction (the same direction per
+    image for every s, so the curves differ only by the size of the shift)."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for ref in refs:
+        a = rng.uniform(0, 2 * np.pi)
+        dy, dx = int(round(s * np.sin(a))), int(round(s * np.cos(a)))
+        out.append(ndimage.shift(ref, (dy, dx, 0), order=0, mode="nearest"))
+    return out
+
+
+class _Pairs(Dataset):
+    def __init__(self, images, refs, masks, rows):
+        self.images, self.refs, self.masks, self.rows = images, refs, masks, rows
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, i):
+        r = self.rows[i]
+        return _sample(self.images[i], self.refs[i], self.masks[i], r["label"], r["defect_type"], r["id"])
+
+
+def head_maps(model, images, refs, masks, rows, batch_size=16):
+    loader = DataLoader(_Pairs(images, refs, masks, rows), batch_size=batch_size, shuffle=False)
+    return predict(model, loader, next(model.parameters()).device)[0]
+
+
+@torch.no_grad()
+def splatpose_maps(backbone, images, refs, batch_size=16):
+    """Raw maps of the SplatPose rule, as in train_and_render.py: squared error of the
+    normalized pixels plus, for each backbone level, the squared feature error upsampled
+    to the image size (both summed over channels)."""
+    device = next(backbone.parameters()).device
+    mean = torch.tensor(IMAGENET_MEAN, device=device).view(1, 3, 1, 1)
+    std = torch.tensor(IMAGENET_STD, device=device).view(1, 3, 1, 1)
+
+    def tensor(u8):
+        x = torch.from_numpy(np.stack(u8)).permute(0, 3, 1, 2).float().to(device) / 255.0
+        return (x - mean) / std
+
+    out = []
+    for i in range(0, len(images), batch_size):
+        x, r = tensor(images[i:i + batch_size]), tensor(refs[i:i + batch_size])
+        score = ((r - x) ** 2).sum(1, keepdim=True)
+        for fr, fx in zip(backbone(r), backbone(x)):
+            score += F.interpolate(((fr - fx) ** 2).sum(1, keepdim=True), size=x.shape[-2:],
+                                   mode="bilinear", align_corners=False)
+        out.append(score[:, 0].cpu().numpy())
+    return np.concatenate(out)
+
+
+def shift_experiment(cls, run, head_experiment, shifts=SHIFTS, seed=0, test_ds=None):
+    """D: rows (class, method, shift, image_auroc, pixel_auroc).
+
+    method "head" and "splatpose" are recomputed on the moved references; at shift 0 the
+    rows "head_saved" and "splatpose_saved" evaluate the saved maps of Tab. 2, to check
+    that the recomputation reproduces them.
+    """
+    test_ds = test_ds or MADTestDataset(cls, run)
+    images, refs, masks = (list(x) for x in zip(*test_ds.cache))
+    gt, types = test_ds.masks, test_ds.defect_types
+    model, _ = load_model(paths.detector_dir(head_experiment))
+    rows = []
+
+    def add(method, s, raw):
+        m = ceval.evaluate(raw, gt, types, with_aupro=False)
+        rows.append({"class": cls, "method": method, "shift": s,
+                     "image_auroc": m["image_auroc"], "pixel_auroc": m["pixel_auroc"]})
+
+    add("head_saved", 0, io.load_maps(paths.detector_dir(head_experiment) / cls / "anomaly_maps.npy"))
+    add("splatpose_saved", 0, io.load_maps(paths.run_dir(run, cls) / "anomaly_maps.npy"))
+    for s in shifts:
+        moved = shift_refs(refs, s, seed)
+        add("head", s, head_maps(model, images, moved, masks, test_ds.rows))
+        add("splatpose", s, splatpose_maps(model.backbone, images, moved))
+    return rows
+
+
+# ------------------------------------------------------------------- E ----
+
+def training_misalignment(dataset, cls, n=300, seed=0):
+    """1 - IoU between ref.png and ref_jitter.png of n random synthetic training views:
+    the misalignment the head saw in training (clean pairs and jittered references)."""
+    root = paths.synth_dir(dataset, cls)
+    rows = [r for r in io.read_index(root / "index.csv") if r["split"] == "train"]
+    pick = np.random.default_rng(seed).choice(len(rows), min(n, len(rows)), replace=False)
+
+    def load(r):
+        d = root / r["edit_id"] / r["view_id"]
+        return 1 - iou(silhouette(io.load_image(d / "ref.png")), silhouette(io.load_image(d / "ref_jitter.png")))
+
+    return np.array(_preload(load, [rows[k] for k in pick], what="training pairs"))
