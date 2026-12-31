@@ -25,8 +25,8 @@ python -m analysis.metrics --maps "runs/gs3k/{cls}/anomaly_maps.npy" \
 python -m analysis.visualize --run_dir "runs/default/{cls}" --mode worst
 
 # tabelle
-python -m analysis.tables table1                      # legge results/p1/reproduction.csv e ablation.csv
-python -m analysis.tables table2 --method "SplatPose (ours)" results/p1/reproduction.csv \
+python -m analysis.tables table1                      # legge results/p1_reproduction.csv e results/p1/ablation.csv
+python -m analysis.tables table2 --method "SplatPose (ours)" results/p1_reproduction.csv \
     --method "Image only" results/p3/single.csv --method "Image + ref." results/p3/two.csv
 ```
 
@@ -34,7 +34,7 @@ Da Python (notebook): `visualize.plot_run(classe, maps_path, mad_root, refs_dir,
 
 ## Convenzioni dei CSV
 
-- `results/p1/reproduction.csv`: `setting = default`, `value` vuoto.
+- `results/p1_reproduction.csv`: una riga per classe (`setting = default` oppure il nome della run ufficiale `a1_*`).
 - `results/p1/ablation.csv`: `setting` ∈ `views`, `gs_iters`, `pose_steps`; `value` = valore provato (`210`, `3000`, `175`...). Il default (210 / 30000 / 175) è marcato nella tabella.
 - `results/p3/<metodo>.csv`: `setting = default`, un file per colonna della Tab. 2.
 - `refs/<n:06d>.png`: `n` = riga del test index (0-based), ad es. `000012.png`; si leggono anche i nomi senza zeri.

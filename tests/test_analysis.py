@@ -172,3 +172,22 @@ def test_table2_bold_best(tmp_path):
     _results(b, [("02Unicorn", "default", "", 0, 0.85, 0.90)])
     tex = tables.table2([("Image only", a), ("Image + ref.", b)], classes=("02Unicorn",))
     assert r"Unicorn & 97.9 & 80.0 & \textbf{85.0} & 99.6 & \textbf{95.0} & 90.0 \\" in tex
+
+
+def test_tables_support_run_named_reproduction_csv(tmp_path):
+    repro = metrics.REPO / "results" / "p1_reproduction.csv"
+    abl = metrics.REPO / "results" / "p1" / "ablation.csv"
+    tex1 = tables.table1(repro, abl)
+    assert "Unicorn & 97.9 & 99.1 & 99.6 & 99.6" in tex1
+    assert "Mean & 91.1 & 91.4 & 99.5 & 99.4" in tex1
+    assert "--" not in tex1.split(r"\textit{Ablation")[0]
+
+    tex2 = tables.table2([("SplatPose (ours)", repro)])
+    assert "Unicorn & 97.9 & 99.1 & 99.6 & 99.6" in tex2
+    assert "Mean & 91.1 & 91.4 & 99.5 & 99.4" in tex2
+
+    ambiguous = tmp_path / "ambiguous.csv"
+    _results(ambiguous, [("02Unicorn", "pose_steps", "25", 0, 0.5, 0.9),
+                         ("02Unicorn", "pose_steps", "175", 0, 0.9, 0.99)])
+    with pytest.raises(ValueError, match="Multiple settings"):
+        tables.table1(ambiguous, classes=("02Unicorn",))

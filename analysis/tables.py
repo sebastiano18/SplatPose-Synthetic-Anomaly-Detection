@@ -1,15 +1,15 @@
 """LaTeX tables for the report, generated from the results CSVs (never typed by hand).
 
-Conventions for results/p1/*.csv (written by analysis.metrics):
-    reproduction.csv  setting = "default", value = ""
-    ablation.csv      setting in {"views", "gs_iters", "pose_steps"}, value = the tested value
-For Table 2 each method has its own CSV with setting = "default".
+Conventions for results/*.csv:
+    p1_reproduction.csv  one row per class (setting = "default" or the official run name)
+    p1/ablation.csv      setting in {"views", "gs_iters", "pose_steps"}, value = the tested value
+For Table 2 each method has its own CSV (setting = "default" or one setting per class).
 
 Several seeds of the same (class, setting, value) are averaged; if the same
 experiment appears twice, the last row wins.
 
 Example:
-    python -m analysis.tables table1 --repro results/p1/reproduction.csv \
+    python -m analysis.tables table1 --repro results/p1_reproduction.csv \
         --ablation results/p1/ablation.csv --out report/tables/table1.tex
 """
 import argparse
@@ -64,6 +64,21 @@ def fmt(x, bold=False):
     return f"\\textbf{{{s}}}" if bold else s
 
 
+def _single_entry(results, cls):
+    """Metrics of `cls` in a single-method CSV (`setting='default'` or one setting per class)."""
+    if (cls, "default", "") in results:
+        return results[(cls, "default", "")]
+    matches = [v for (c, _, _), v in results.items() if c == cls]
+    if len(matches) > 1:
+        raise ValueError(f"Multiple settings for {cls} in single-method CSV; expected 'default' or one per class")
+    return matches[0] if matches else {}
+
+
+def _single_mean(results, classes, metric):
+    vals = [_single_entry(results, c).get(metric) for c in classes]
+    return float(np.mean(vals)) if vals and all(v is not None for v in vals) else None
+
+
 def _class_mean(results, classes, setting, value, metric):
     vals = [results.get((c, setting, value), {}).get(metric) for c in classes]
     return float(np.mean(vals)) if vals and all(v is not None for v in vals) else None
@@ -91,7 +106,7 @@ def _pretty_value(v):
 def table1(repro_csv, ablation_csv=None, classes=paths.CLASSES):
     """Table 1 of the assignment: reproduction per class vs the paper, then the
     ablation averaged over the classes (one row per tested value)."""
-    rep = load(repro_csv) if repro_csv and Path(repro_csv).exists() else {}
+    rep = load(repro_csv) if repro_csv and Path(repro_csv).is_file() else {}
     lines = [
         r"\begin{tabular}{lcccc}",
         r"\toprule",
@@ -102,15 +117,15 @@ def table1(repro_csv, ablation_csv=None, classes=paths.CLASSES):
         r"\multicolumn{5}{l}{\textit{Reproduction (default settings)}} \\",
     ]
     for c in classes:
-        r = rep.get((c, "default", ""), {})
+        r = _single_entry(rep, c)
         pi, pp = PAPER.get(c, (None, None))
         lines.append(f"{NAMES.get(c, c)} & {fmt(pi)} & {fmt(r.get('image_auroc'))} & "
                      f"{fmt(pp)} & {fmt(r.get('pixel_auroc'))} \\\\")
     lines.append(r"\midrule")
-    lines.append(f"Mean & {fmt(PAPER_MEAN[0])} & {fmt(_class_mean(rep, classes, 'default', '', 'image_auroc'))} & "
-                 f"{fmt(PAPER_MEAN[1])} & {fmt(_class_mean(rep, classes, 'default', '', 'pixel_auroc'))} \\\\")
+    lines.append(f"Mean & {fmt(PAPER_MEAN[0])} & {fmt(_single_mean(rep, classes, 'image_auroc'))} & "
+                 f"{fmt(PAPER_MEAN[1])} & {fmt(_single_mean(rep, classes, 'pixel_auroc'))} \\\\")
 
-    if ablation_csv and Path(ablation_csv).exists():
+    if ablation_csv and Path(ablation_csv).is_file():
         abl = load(ablation_csv)
         lines += [r"\midrule", r"\multicolumn{5}{l}{\textit{Ablation (mean over the four objects)}} \\"]
         for setting, label in ABLATION_LABELS.items():
@@ -128,7 +143,7 @@ def table2(methods, classes=paths.CLASSES, with_paper=True):
     """Table 2 of the assignment. `methods` = [(column name, results CSV), ...],
     e.g. [("SplatPose (ours)", ...), ("Image only", ...), ("Image + ref.", ...)].
     The best of our methods in each row is in bold."""
-    res = [(name, load(p) if Path(p).exists() else {}) for name, p in methods]
+    res = [(name, load(p) if p and Path(p).is_file() else {}) for name, p in methods]
     names = (["SplatPose [3]"] if with_paper else []) + [n for n, _ in res]
     k = len(names)
     lines = [
@@ -151,9 +166,9 @@ def table2(methods, classes=paths.CLASSES, with_paper=True):
         return f"{label} & " + " & ".join(cells) + r" \\"
 
     for c in classes:
-        lines.append(row(NAMES.get(c, c), lambda r, m, c=c: r.get((c, "default", ""), {}).get(m), PAPER.get(c)))
+        lines.append(row(NAMES.get(c, c), lambda r, m, c=c: _single_entry(r, c).get(m), PAPER.get(c)))
     lines.append(r"\midrule")
-    lines.append(row("Mean", lambda r, m: _class_mean(r, classes, "default", "", m), PAPER_MEAN))
+    lines.append(row("Mean", lambda r, m: _single_mean(r, classes, m), PAPER_MEAN))
     lines += [r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines) + "\n"
 
@@ -168,7 +183,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="LaTeX tables from the results CSVs (needs \\usepackage{booktabs})")
     sub = p.add_subparsers(dest="table", required=True)
     t1 = sub.add_parser("table1")
-    t1.add_argument("--repro", default="results/p1/reproduction.csv")
+    t1.add_argument("--repro", default="results/p1_reproduction.csv")
     t1.add_argument("--ablation", default="results/p1/ablation.csv")
     t1.add_argument("--out", default="report/tables/table1.tex")
     t2 = sub.add_parser("table2")
