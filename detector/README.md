@@ -13,7 +13,7 @@ Notebook: [`notebooks/04_detector.ipynb`](../notebooks/04_detector.ipynb) (Colab
 | `placeholder.py` | difetti 2D incollati sulle immagini di training: Stains, Missing, Burrs |
 | `train.py` | loss, training riprendibile, selezione del checkpoint sulla validation sintetica |
 | `infer.py` | mappe sul test reale, valutazione, righe in `results/p3/*.csv` |
-| `experiments.py` | Tab. 2, baseline 2D e le domande Q1–Q4 |
+| `experiments.py` | Tab. 2, baseline 2D, le domande Q1–Q4 e l'ablation `localaug` (§10) |
 | `report.py` | Tab. 2 (Markdown/LaTeX), tabelle per tipo, curva Q3, matrice Q4, figure qualitative |
 | `alignment.py` | analisi del divario con SplatPose su Owl e Cat (notebook §9): falsi allarmi, allineamento delle sagome foto/riferimento, riferimento spostato, disallineamento visto in training, differenza di aspetto foto/render dentro l'oggetto (test e training), difetti mancati, differenza di aspetto aggiunta al riferimento. Solo analisi, nessun training |
 
@@ -33,6 +33,7 @@ Notebook: [`notebooks/04_detector.ipynb`](../notebooks/04_detector.ipynb) (Colab
   - **Coppie pulite**: con probabilità 0.25 un campione diventa (render pulito, render pulito con jitter, maschera vuota). È un negativo che insegna a ignorare le differenze che non sono difetti. In validation se ne aggiunge una per ogni vista.
   - Viste con difetto invisibile (< 10 px): restano come negativi, con la loro maschera.
   - Augmentation: flip orizzontale coerente su immagine/ref/maschera; piccola sfocatura o nitidezza e luminosità/contrasto sulla **sola** immagine, perché al test l'immagine è un render Blender nitido e il riferimento un render dello splat.
+  - Solo nell'ablation `localaug` (notebook §10, spenta altrove): con probabilità 0.5 il riferimento riceve una variazione di luminosità morbida (12 px) che cambia da zona a zona dell'oggetto, ampiezza ≤ 0.03, fuori dalla maschera del difetto (`data.local_appearance`).
 - **Segnaposto 2D** (D1): difetti incollati sulle immagini di training di MAD (80 % delle immagini per il training, 20 % per la validation). Il riferimento è l'immagine pulita con spostamento ≤ 1.5 px, rotazione ≤ 1° e sfocatura leggera. Serve come baseline in più: **difetti 2D incollati vs difetti 3D dallo splat**.
 
 ## Regole rispettate
@@ -50,7 +51,7 @@ $SPLATPOSE_ROOT/detector/<esperimento>/
 ├── history.json         # loss e metriche di validation per epoca
 ├── done.json
 └── <classe>/{anomaly_maps.npy, metrics.json}
-results/p3/{tab2, q1_types, q2_leave_one_out, q3_size, q4_cross_object}.csv
+results/p3/{tab2, q1_types, q2_leave_one_out, q3_size, q4_cross_object, ablation_local_aug}.csv
 ```
 
 Nomi degli esperimenti: `<dataset>_<single|two>_<classe>[_only_Stains|_without_Burrs|_n300]_s<seed>`, `2d_<mode>_<classe>_s<seed>`, `<dataset>_<mode>_without<classe>_s<seed>` (Q4, 3 → 1; con un dataset per classe il nome usa le parti comuni, es. `synth_mix_v3`).
@@ -69,6 +70,7 @@ python -m detector.experiments q1   --dataset $DS --modes two
 python -m detector.experiments q2   --dataset $DS --modes two
 python -m detector.experiments q3   --dataset $DS --modes two
 python -m detector.experiments q4   --dataset $DS --modes two
+python -m detector.experiments localaug --dataset $DS --modes two  # ablation §10
 ```
 
 `--dataset` è un solo nome valido per tutte le classi (es. `synth_v1`) oppure una mappa per classe, come quella dei dataset congelati:

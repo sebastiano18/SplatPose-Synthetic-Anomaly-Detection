@@ -35,7 +35,7 @@ from torch.utils.data import DataLoader, Dataset
 from common import eval as ceval
 from common import io, paths
 from common.eval import image_scores, postprocess
-from detector.data import MADTestDataset, _load_rgb, _preload, _sample, _to_u8, photometric
+from detector.data import MADTestDataset, _load_rgb, _preload, _sample, _to_u8, photometric, silhouette
 from detector.model import IMAGENET_MEAN, IMAGENET_STD
 from detector.train import load_model, predict
 
@@ -47,17 +47,6 @@ FAITHFUL = ("02Unicorn", "03Mallard")   # classes whose render matches the photo
 
 
 # ------------------------------------------------------------ silhouettes ----
-
-def silhouette(img, thr=0.08, border=4):
-    """Object mask of an (H, W, 3) image, uint8 or float in [0, 1], on a uniform background."""
-    img = np.asarray(img, np.float32)
-    if img.max() > 1.0:
-        img = img / 255.0
-    edge = np.concatenate([img[:border].reshape(-1, 3), img[-border:].reshape(-1, 3),
-                           img[:, :border].reshape(-1, 3), img[:, -border:].reshape(-1, 3)])
-    fg = np.abs(img - np.median(edge, axis=0)).max(axis=2) > thr
-    return ndimage.binary_fill_holes(ndimage.binary_opening(fg))
-
 
 def iou(a, b):
     union = np.logical_or(a, b).sum()

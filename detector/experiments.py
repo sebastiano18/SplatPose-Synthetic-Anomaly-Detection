@@ -7,6 +7,7 @@
     python -m detector.experiments q2   --dataset synth_v1
     python -m detector.experiments q3   --dataset synth_v1
     python -m detector.experiments q4   --dataset synth_v1
+    python -m detector.experiments localaug --dataset synth_v1 --modes two
 
 ``--run`` picks the SplatPose run giving the test references of each class: ``auto``
 (default: the only ``runs/*/<class>`` holding ``refs/``), one run name for every class,
@@ -25,6 +26,7 @@ metric goes to ``results/p3/<table>.csv`` with one row per real defect type as w
 | q2_leave_one_out.csv | single / two            | without_Stains, ..., all   |
 | q3_size.csv          | single / two            | number of training views   |
 | q4_cross_object.csv  | single / two            | train=<class> or train=others (class = test class) |
+| ablation_local_aug.csv | two                   | base (the Tab. 2 head) / local_aug |
 """
 import argparse
 import csv
@@ -260,7 +262,28 @@ def q4(args, cfg):
                         _test(exp, test_cls, args.runs, mode, cache))
 
 
-EXPERIMENTS = {"splatpose": splatpose, "tab2": tab2, "twod": twod, "q1": q1, "q2": q2, "q3": q3, "q4": q4}
+def localaug(args, cfg):
+    """Ablation of notebook section 10: the Tab. 2 head retrained with local_appearance() on
+    the reference (probability 0.5, fixed before training). Tab. 2 itself does not change:
+    the base rows reuse its heads (already trained, so they are only read)."""
+    cache = {}
+    for cls in args.classes:
+        ds = args.datasets[cls]
+        for mode in args.modes:
+            c = replace(cfg, mode=mode)
+            base = train_synthetic(_name(ds, mode, cls, f"s{args.seed}"), c, ds, [cls])
+            record_once("ablation_local_aug.csv", cls, mode, "base", args.seed,
+                        _test(base, cls, args.runs, mode, cache))
+            exp = train_synthetic(_name(ds, mode, cls, "localaug", f"s{args.seed}"), c, ds, [cls],
+                                  aug={"appearance_prob": LOCAL_AUG_PROB})
+            record_once("ablation_local_aug.csv", cls, mode, "local_aug", args.seed,
+                        _test(exp, cls, args.runs, mode, cache))
+
+
+LOCAL_AUG_PROB = 0.5    # like ref_jitter and the blur of photometric()
+
+EXPERIMENTS = {"splatpose": splatpose, "tab2": tab2, "twod": twod, "q1": q1, "q2": q2, "q3": q3, "q4": q4,
+               "localaug": localaug}
 
 
 def main(argv=None):

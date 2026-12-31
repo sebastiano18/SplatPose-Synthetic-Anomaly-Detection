@@ -420,3 +420,47 @@ def test_alignment_appearance_gap():
     darker = (img.astype(int) - 20 * sil[..., None]).clip(0, 255).astype(np.uint8)
     assert alignment.appearance_gap(img, img, inside) == 0
     assert abs(alignment.appearance_gap(darker, img, inside) - 20 / 255) < 1e-6
+
+
+def test_local_appearance_only_on_good_object_pixels():
+    img = (object_image() * 255).astype(np.uint8)
+    sil = ddata.silhouette(img)
+    keep = np.zeros(sil.shape, bool)
+    keep[40:60, 40:60] = True
+    rng = np.random.default_rng(0)
+    out = ddata.local_appearance(img, keep, rng, max_amplitude=0.03)
+    assert out.dtype == np.uint8 and out.shape == img.shape
+    assert (out[~sil] == img[~sil]).all() and (out[keep] == img[keep]).all()
+    d = np.abs(out.astype(int) - img).mean(axis=2)[sil & ~keep] / 255
+    assert 0 < d.mean() <= 0.03 + 0.003 and len(np.unique(d)) > 2        # varies across the object
+    same = ddata.local_appearance(img, np.ones(sil.shape, bool), rng)
+    assert same.tobytes() == img.tobytes()
+
+
+def test_localaug_experiment(shared):
+    import json
+    experiments.main(["localaug", "--dataset", "synth_t", "--classes", CLS, "--epochs", "1", "--modes", "two",
+                      "--backbone", "tiny", "--num-workers", "0", "--batch-size", "4"])
+    rows = _rows(shared / "results" / "p3" / "ablation_local_aug.csv")
+    assert {r["value"] for r in rows if r["setting"] == "two"} == {"base", "local_aug"}
+    meta = json.loads((shared / "detector" / f"synth_t_two_{CLS}_localaug_s0" / "meta.json").read_text())
+    assert meta["config"]["data"]["aug"] == {"appearance_prob": 0.5}
+    base = json.loads((shared / "detector" / f"synth_t_two_{CLS}_s0" / "meta.json").read_text())
+    assert base["config"]["data"]["aug"] == {}
+
+
+def test_synthetic_dataset_applies_local_appearance(shared):
+    root = shared / "synthetic" / "synth_t" / CLS
+
+    def refs(prob):
+        torch.manual_seed(0)
+        ds = ddata.SyntheticDataset([root], "train", train_aug=True, jitter_prob=0.0, clean_prob=0.0,
+                                    photometric_aug=False, appearance_prob=prob)
+        changed = []
+        for i in range(len(ds)):
+            ref = (ds[i]["ref"].permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)
+            cached = ds.cache[i][1]
+            changed.append(not (np.array_equal(ref, cached) or np.array_equal(ref, cached[:, ::-1])))
+        return changed
+
+    assert not any(refs(0.0)) and all(refs(1.0))

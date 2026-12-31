@@ -86,6 +86,44 @@ def photometric(image: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     return _to_u8(np.clip(img, 0, 1))
 
 
+def silhouette(img, thr=0.08, border=4):
+    """Object mask of an (H, W, 3) image, uint8 or float in [0, 1], on a uniform background:
+    pixels whose colour differs from the median colour of the image border."""
+    img = np.asarray(img, np.float32)
+    if img.max() > 1.0:
+        img = img / 255.0
+    edge = np.concatenate([img[:border].reshape(-1, 3), img[-border:].reshape(-1, 3),
+                           img[:, :border].reshape(-1, 3), img[:, -border:].reshape(-1, 3)])
+    fg = np.abs(img - np.median(edge, axis=0)).max(axis=2) > thr
+    return ndimage.binary_fill_holes(ndimage.binary_opening(fg))
+
+
+APPEARANCE_MAX = 0.03   # the same cap as the brightness change of photometric()
+APPEARANCE_SCALE = 12   # pixels: a smooth change, much wider than a stain
+
+
+def local_appearance(ref, keep, rng, max_amplitude=APPEARANCE_MAX, scale=APPEARANCE_SCALE):
+    """Brightness change that varies across the object, on the reference only.
+
+    A smooth random field (zero mean on the object, mean absolute size drawn in
+    [0, max_amplitude]) is added inside the silhouette of the reference, except where
+    `keep` is True (the defect, widened): the head sees reference and image differ in
+    appearance on good pixels, as a real photo and its render do. Ablation of the notebook
+    section 10; off by default.
+    """
+    inside = silhouette(ref) & ~keep
+    if not inside.any():
+        return ref
+    h, w = inside.shape
+    k = 4                                                # noise drawn at 1/4 resolution, then upsampled
+    noise = ndimage.gaussian_filter(rng.standard_normal((h // k + 1, w // k + 1)), scale / k)
+    field = ndimage.zoom(noise, k, order=1)[:h, :w]
+    field = field - field[inside].mean()
+    field = field / (np.abs(field[inside]).mean() + 1e-8) * rng.uniform(0, max_amplitude)
+    out = ref.astype(np.float32) / 255.0 + (field * inside)[..., None]
+    return _to_u8(np.clip(out, 0, 1))
+
+
 # ------------------------------------------------------- synthetic (C) ----
 
 def read_edit_type(edit_dir: Path, edit_id: str) -> str:
@@ -137,16 +175,18 @@ class SyntheticDataset(Dataset):
                  errors; "extra" -> one clean pair per view appended (deterministic,
                  for validation); "none"
     jitter_prob: probability of using ref_jitter.png instead of ref.png as reference
+    appearance_prob: probability of local_appearance() on the reference (training only;
+                 0 = off, as in Tab. 2 and Q1-Q4)
     """
 
     def __init__(self, roots, split, edit_types=EDIT_TYPES, max_views=None, need_ref=True,
                  train_aug=False, jitter_prob=0.5, clean_pairs="random", clean_prob=0.25,
-                 photometric_aug=True, seed=0):
+                 photometric_aug=True, appearance_prob=0.0, seed=0):
         if clean_pairs not in ("random", "extra", "none"):
             raise ValueError(clean_pairs)
         self.need_ref, self.train_aug = need_ref, train_aug
         self.jitter_prob, self.clean_pairs, self.clean_prob = jitter_prob, clean_pairs, clean_prob
-        self.photometric_aug = photometric_aug
+        self.photometric_aug, self.appearance_prob = photometric_aug, appearance_prob
 
         rows = []
         for root in map(Path, [roots] if isinstance(roots, (str, Path)) else roots):
@@ -199,6 +239,8 @@ class SyntheticDataset(Dataset):
             label, dtype = int(r["label"]), r["defect_type"]
 
         if self.train_aug:
+            if self.appearance_prob and ref is not None and rng.random() < self.appearance_prob:
+                ref = local_appearance(ref, ndimage.binary_dilation(mask > 0, iterations=4), rng)
             if self.photometric_aug:
                 image = photometric(image, rng)
             if rng.random() < 0.5:
