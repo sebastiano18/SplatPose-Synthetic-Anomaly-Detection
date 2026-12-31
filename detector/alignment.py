@@ -16,6 +16,11 @@ E  training      the same misalignment on the training pairs (ref vs ref_jitter 
 F  appearance    colour difference between image and reference inside the object, away
                  from the contour: on good test images against the score, and in the
                  training pairs (image vs ref, defect excluded) against the test
+A' missed        mirror of A: share of defective images below the median good one,
+                 overall and per defect type
+G  perturbed     an appearance difference of known size added to the reference inside
+                 the object, local (smooth, varies across the object) or global (the same
+                 everywhere): image AUROC of the head and of the SplatPose rule
 
 The silhouette is the set of pixels whose colour differs from the median colour of the
 image border (uniform backgrounds). The figure of section 9 shows it, to check it by eye.
@@ -30,12 +35,15 @@ from torch.utils.data import DataLoader, Dataset
 from common import eval as ceval
 from common import io, paths
 from common.eval import image_scores, postprocess
-from detector.data import MADTestDataset, _load_rgb, _preload, _sample, photometric
+from detector.data import MADTestDataset, _load_rgb, _preload, _sample, _to_u8, photometric
 from detector.model import IMAGENET_MEAN, IMAGENET_STD
 from detector.train import load_model, predict
 
 SHIFTS = (0, 2, 4, 8)   # pixels at 224 x 224
 BAND = 4                # the evaluation smooths with sigma 4: a boundary error spreads this far
+AMPLITUDES = (0.0, 0.01, 0.02, 0.03)   # mean colour change in [0, 1]; Owl/Cat measure ~0.023 (F1)
+SCALE = 12              # pixels, smoothing of the local field
+FAITHFUL = ("02Unicorn", "03Mallard")   # classes whose render matches the photo (F1): G runs on these
 
 
 # ------------------------------------------------------------ silhouettes ----
@@ -268,3 +276,68 @@ def training_appearance(dataset, cls, n=300, seed=0):
 
     out = np.array(_preload(load, [(k, rows[k]) for k in pick], what="training pairs"))
     return out[:, 0], out[:, 1]
+
+
+# ------------------------------------------------------------------- A' ----
+
+def missed_defects(raw_maps, types):
+    """A': share of defective images below the median good image, overall and per type."""
+    scores = image_scores(postprocess(raw_maps))
+    types = np.asarray(types)
+    good = np.median(scores[types == "good"])
+    out = {"defect_below_median_good": float((scores[types != "good"] < good).mean())}
+    for t in sorted(set(types) - {"good"}):
+        out[f"below_{t}"] = float((scores[types == t] < good).mean())
+    return out
+
+
+# ------------------------------------------------------------------- G ----
+
+def perturb_refs(refs, kind, amplitude, seed=0, scale=SCALE):
+    """Add a brightness change of mean absolute size `amplitude` to every reference,
+    inside its silhouette only. kind "local": a smooth random field (Gaussian noise
+    smoothed by `scale` px, zero mean, so it varies across the object); kind "global":
+    the same offset everywhere on the object, sign at random. Each image keeps the same
+    field for every amplitude, so the curves differ only by the size of the change."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for ref in refs:
+        inside = silhouette(ref)
+        noise = ndimage.gaussian_filter(rng.standard_normal(inside.shape), scale)
+        sign = rng.choice((-1.0, 1.0))
+        if kind not in ("local", "global"):
+            raise ValueError(kind)
+        if kind == "global":
+            field = np.full(inside.shape, sign)
+        elif inside.any():
+            field = noise - noise[inside].mean()
+            field /= np.abs(field[inside]).mean()
+        else:
+            field = np.zeros(inside.shape)
+        change = amplitude * field * inside
+        out.append(_to_u8(np.clip(ref.astype(np.float32) / 255.0 + change[..., None], 0, 1)))
+    return out
+
+
+def appearance_experiment(cls, run, head_experiment, amplitudes=AMPLITUDES, seed=0, test_ds=None):
+    """G: rows (class, kind, amplitude, method, image_auroc, pixel_auroc, measured_gap).
+
+    measured_gap is the colour change actually applied (after clipping and rounding),
+    mean over the images, measured inside the reference silhouette as in F.
+    """
+    test_ds = test_ds or MADTestDataset(cls, run)
+    images, refs, masks = (list(x) for x in zip(*test_ds.cache))
+    gt, types = test_ds.masks, test_ds.defect_types
+    model, _ = load_model(paths.detector_dir(head_experiment))
+    rows = []
+    for kind in ("local", "global"):
+        for a in amplitudes:
+            changed = perturb_refs(refs, kind, a, seed)
+            gap = float(np.mean([appearance_gap(c, r, silhouette(r)) for c, r in zip(changed, refs)]))
+            for method, raw in (("head", head_maps(model, images, changed, masks, test_ds.rows)),
+                                ("splatpose", splatpose_maps(model.backbone, images, changed))):
+                m = ceval.evaluate(raw, gt, types, with_aupro=False)
+                rows.append({"class": cls, "kind": kind, "amplitude": a, "method": method,
+                             "image_auroc": m["image_auroc"], "pixel_auroc": m["pixel_auroc"],
+                             "measured_gap": gap})
+    return rows

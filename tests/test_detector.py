@@ -390,6 +390,25 @@ def test_alignment_checks_run(shared):
     assert 0 <= f["max_inside"] <= 1 and 0 < f["inside_area"] < 1
     plain, aug = alignment.training_appearance("synth_t", CLS, n=4)
     assert len(plain) == len(aug) == 4
+    m = alignment.missed_defects(head, ds.defect_types)
+    assert 0 <= m["defect_below_median_good"] <= 1
+    rows = alignment.appearance_experiment(CLS, "r", exp, amplitudes=(0.0, 0.03), test_ds=ds)
+    got = {(r["kind"], r["amplitude"], r["method"]): r for r in rows}
+    assert len(rows) == 8 and got["local", 0.0, "head"]["measured_gap"] == 0
+    assert abs(got["local", 0.0, "head"]["image_auroc"] - a["image_auroc"]) < 1e-6
+
+
+def test_alignment_perturb_refs():
+    from detector import alignment
+    img = (object_image() * 255).astype(np.uint8)
+    sil = alignment.silhouette(img)
+    assert alignment.perturb_refs([img], "local", 0.0)[0].tobytes() == img.tobytes()
+    for kind in ("local", "global"):
+        out = alignment.perturb_refs([img], kind, 0.03)[0]
+        assert abs(alignment.appearance_gap(out, img, sil) - 0.03) < 0.004
+        assert (out[~sil] == img[~sil]).all()
+    diff = alignment.perturb_refs([img], "global", 0.03)[0].astype(int) - img
+    assert len(np.unique(diff[sil])) == 1
 
 
 def test_alignment_appearance_gap():
