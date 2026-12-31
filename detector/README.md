@@ -33,7 +33,7 @@ Notebook: [`notebooks/04_detector.ipynb`](../notebooks/04_detector.ipynb) (Colab
   - **Coppie pulite**: con probabilità 0.25 un campione diventa (render pulito, render pulito con jitter, maschera vuota). È un negativo che insegna a ignorare le differenze che non sono difetti. In validation se ne aggiunge una per ogni vista.
   - Viste con difetto invisibile (< 10 px): restano come negativi, con la loro maschera.
   - Augmentation: flip orizzontale coerente su immagine/ref/maschera; piccola sfocatura o nitidezza e luminosità/contrasto sulla **sola** immagine, perché al test l'immagine è un render Blender nitido e il riferimento un render dello splat.
-  - Solo nell'ablation `localaug` (notebook §10, spenta altrove): con probabilità 0.5 il riferimento riceve una variazione di luminosità morbida (12 px) che cambia da zona a zona dell'oggetto, ampiezza ≤ 0.03, fuori dalla maschera del difetto (`data.local_appearance`).
+  - Solo nell'ablation `localaug` (notebook §10, spenta altrove): con probabilità 0.5 il riferimento riceve una variazione di luminosità morbida (12 px) che cambia da zona a zona dell'oggetto, ampiezza ≤ 0.03, su tutto l'oggetto, difetto compreso: le etichette non cambiano e non resta un buco attorno al difetto che la testa potrebbe usare come scorciatoia (`data.local_appearance`).
 - **Segnaposto 2D** (D1): difetti incollati sulle immagini di training di MAD (80 % delle immagini per il training, 20 % per la validation). Il riferimento è l'immagine pulita con spostamento ≤ 1.5 px, rotazione ≤ 1° e sfocatura leggera. Serve come baseline in più: **difetti 2D incollati vs difetti 3D dallo splat**.
 
 ## Regole rispettate

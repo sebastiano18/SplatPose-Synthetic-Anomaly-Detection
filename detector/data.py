@@ -102,16 +102,17 @@ APPEARANCE_MAX = 0.03   # the same cap as the brightness change of photometric()
 APPEARANCE_SCALE = 12   # pixels: a smooth change, much wider than a stain
 
 
-def local_appearance(ref, keep, rng, max_amplitude=APPEARANCE_MAX, scale=APPEARANCE_SCALE):
+def local_appearance(ref, rng, max_amplitude=APPEARANCE_MAX, scale=APPEARANCE_SCALE):
     """Brightness change that varies across the object, on the reference only.
 
     A smooth random field (zero mean on the object, mean absolute size drawn in
-    [0, max_amplitude]) is added inside the silhouette of the reference, except where
-    `keep` is True (the defect, widened): the head sees reference and image differ in
-    appearance on good pixels, as a real photo and its render do. Ablation of the notebook
-    section 10; off by default.
+    [0, max_amplitude]) is added inside the silhouette of the reference, defect included:
+    the labels do not change, so the head sees good pixels where reference and image differ
+    in shading, as a real photo and its render do, and defects with shading on top of them.
+    Leaving the defect out would cut a hole in the field exactly at the defect, a cue that
+    does not exist at test time. Ablation of the notebook section 10; off by default.
     """
-    inside = silhouette(ref) & ~keep
+    inside = silhouette(ref)
     if not inside.any():
         return ref
     h, w = inside.shape
@@ -240,7 +241,7 @@ class SyntheticDataset(Dataset):
 
         if self.train_aug:
             if self.appearance_prob and ref is not None and rng.random() < self.appearance_prob:
-                ref = local_appearance(ref, ndimage.binary_dilation(mask > 0, iterations=4), rng)
+                ref = local_appearance(ref, rng)
             if self.photometric_aug:
                 image = photometric(image, rng)
             if rng.random() < 0.5:

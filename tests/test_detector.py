@@ -422,19 +422,15 @@ def test_alignment_appearance_gap():
     assert abs(alignment.appearance_gap(darker, img, inside) - 20 / 255) < 1e-6
 
 
-def test_local_appearance_only_on_good_object_pixels():
-    img = (object_image() * 255).astype(np.uint8)
+def test_local_appearance_on_the_object_only():
+    img = (object_image(spot=(60, 60, 6)) * 255).astype(np.uint8)
     sil = ddata.silhouette(img)
-    keep = np.zeros(sil.shape, bool)
-    keep[40:60, 40:60] = True
-    rng = np.random.default_rng(0)
-    out = ddata.local_appearance(img, keep, rng, max_amplitude=0.03)
+    out = ddata.local_appearance(img, np.random.default_rng(0), max_amplitude=0.03)
     assert out.dtype == np.uint8 and out.shape == img.shape
-    assert (out[~sil] == img[~sil]).all() and (out[keep] == img[keep]).all()
-    d = np.abs(out.astype(int) - img).mean(axis=2)[sil & ~keep] / 255
+    assert (out[~sil] == img[~sil]).all()
+    d = np.abs(out.astype(int) - img).mean(axis=2)[sil] / 255
     assert 0 < d.mean() <= 0.03 + 0.003 and len(np.unique(d)) > 2        # varies across the object
-    same = ddata.local_appearance(img, np.ones(sil.shape, bool), rng)
-    assert same.tobytes() == img.tobytes()
+    assert (out[57:63, 57:63] != img[57:63, 57:63]).any()                  # the defect area too: no hole
 
 
 def test_localaug_experiment(shared):
