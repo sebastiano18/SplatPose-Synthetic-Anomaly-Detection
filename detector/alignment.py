@@ -21,6 +21,13 @@ A' missed        mirror of A: share of defective images below the median good on
 G  perturbed     an appearance difference of known size added to the reference inside
                  the object, local (smooth, varies across the object) or global (the same
                  everywhere): image AUROC of the head and of the SplatPose rule
+H  parts         the difference between test image and reference inside the object split
+                 into a smooth part and a fine one, and how much of it falls on edges and on
+                 bright spots; which part goes with the score and where the maxima fall
+
+"photo" in names and comments means the MAD-Sim test image: a Blender render of the
+object, not a real photograph. The reference is a render of the splat (SH degree 0, as in
+SplatPose), so colour does not change with the viewing direction.
 
 The silhouette is the set of pixels whose colour differs from the median colour of the
 image border (uniform backgrounds). The figure of section 9 shows it, to check it by eye.
@@ -330,3 +337,124 @@ def appearance_experiment(cls, run, head_experiment, amplitudes=AMPLITUDES, seed
                              "image_auroc": m["image_auroc"], "pixel_auroc": m["pixel_auroc"],
                              "measured_gap": gap})
     return rows
+
+
+# ------------------------------------------------------------------- H ----
+
+EDGE_TOP = 0.20     # share of the interior taken as edges: highest gradient of the reference
+BRIGHT_TOP = 0.05   # share of the interior taken as bright spots: brightest pixels of the test image
+MIN_GRADIENT = 0.01 # edges need at least this gradient (about a 2-3 grey level step): flat faces are not edges
+NEAR = 2            # pixels: a maximum of the smoothed map counts as "on" a region this close to it
+MIN_PIXELS = 50     # interiors smaller than this are skipped (no reliable quantiles)
+
+
+def _gray(u8):
+    return np.asarray(u8, np.float32).mean(axis=2) / 255.0
+
+
+def split_difference(image, ref, region, scale=BAND):
+    """Signed brightness difference image - ref inside region, split in two parts.
+
+    smooth: the difference smoothed with sigma `scale` (normalized inside region, so the
+            background does not leak in). Sigma 4 is the smoothing of the evaluation and
+            keeps about 95% of a field like the one of G and local_appearance (noise
+            smoothed by 12 px), which therefore ends up here;
+    fine:   the rest, detail narrower than a few pixels (edges, highlights, thin lines).
+    """
+    d = (_gray(image) - _gray(ref)) * region
+    weight = ndimage.gaussian_filter(region.astype(np.float32), scale)
+    smooth = np.where(region, ndimage.gaussian_filter(d, scale) / np.maximum(weight, 1e-6), 0.0)
+    return smooth, np.where(region, d - smooth, 0.0)
+
+
+def edges_and_bright(image, ref, region, edge_top=EDGE_TOP, bright_top=BRIGHT_TOP):
+    """Edges: pixels of region with the highest gradient of the reference (the splat has no
+    highlights, so its gradient is geometry and texture), at least MIN_GRADIENT. Bright
+    spots: brightest pixels of the test image inside region (on a dark object, the
+    highlights). Ties and the floor can change the areas: difference_parts reports them."""
+    grad = ndimage.gaussian_gradient_magnitude(_gray(ref), 1.0)
+    lum = _gray(image)
+    edges = region & (grad >= max(np.quantile(grad[region], 1 - edge_top), MIN_GRADIENT))
+    bright = region & (lum >= np.quantile(lum[region], 1 - bright_top))
+    return edges, bright
+
+
+def _parts_of(image, ref, region):
+    smooth, fine = split_difference(image, ref, region)
+    edges, bright = edges_and_bright(image, ref, region)
+    return smooth, fine, edges, bright
+
+
+def difference_parts(test_ds, sil_photo, sil_ref):
+    """H1 on the good test images, in test order: dict of arrays
+
+    smooth_gap, fine_gap: mean absolute size of the two parts of split_difference;
+    edge_share:   share of the absolute difference that falls on the edges;
+    edge_area:    share of the interior covered by the edges (the chance level of edge_share,
+                  about EDGE_TOP);
+    bright_share, bright_area: the same for the bright spots (about BRIGHT_TOP).
+    """
+    good = np.flatnonzero(np.asarray(test_ds.defect_types) == "good")
+    out = {k: np.full(len(good), np.nan) for k in ("smooth_gap", "fine_gap", "edge_share", "edge_area",
+                                                   "bright_share", "bright_area")}
+    for j, k in enumerate(good):
+        image, ref = test_ds.cache[k][0], test_ds.cache[k][1]
+        inside = interior(sil_photo[k], sil_ref[k])
+        if inside.sum() < MIN_PIXELS:
+            continue
+        smooth, fine, edges, bright = _parts_of(image, ref, inside)
+        a = np.abs(_gray(image) - _gray(ref))
+        total = a[inside].sum() + 1e-8
+        out["smooth_gap"][j], out["fine_gap"][j] = np.abs(smooth[inside]).mean(), np.abs(fine[inside]).mean()
+        out["edge_share"][j], out["bright_share"][j] = a[edges].sum() / total, a[bright].sum() / total
+        out["edge_area"][j], out["bright_area"][j] = edges.sum() / inside.sum(), bright.sum() / inside.sum()
+    return out
+
+
+def _spearman(x, y):
+    ok = ~(np.isnan(x) | np.isnan(y))
+    if ok.sum() < 3 or np.ptp(x[ok]) == 0 or np.ptp(y[ok]) == 0:
+        return float("nan"), float("nan")
+    rho, p = stats.spearmanr(x[ok], y[ok])
+    return float(rho), float(p)
+
+
+def difference_link(raw_maps, types, parts, test_ds, sil_photo, sil_ref):
+    """H2 on the good test images (parts from difference_parts).
+
+    spearman_smooth/fine: correlation between the image score and smooth_gap / fine_gap;
+    pixel_rho_smooth/fine: inside the object, correlation between the smoothed map and the
+        size of each part (smoothed like the map), mean over the images;
+    max_near_edges / max_near_bright: among the images whose maximum lies inside the object,
+        share whose maximum is within NEAR px of an edge / a bright spot;
+    near_edges_area / near_bright_area: mean share of the interior within NEAR px of them
+        (the chance level for the line above).
+    """
+    good = np.flatnonzero(np.asarray(types) == "good")
+    smoothed = postprocess(np.asarray(raw_maps)[good])
+    scores = image_scores(smoothed)
+    out = {}
+    for name in ("smooth", "fine"):
+        out[f"spearman_{name}"], out[f"p_{name}"] = _spearman(parts[f"{name}_gap"], scores)
+    rho_s, rho_f, on_e, area_e, on_b, area_b = [], [], [], [], [], []
+    for j, k in enumerate(good):
+        image, ref = test_ds.cache[k][0], test_ds.cache[k][1]
+        inside = interior(sil_photo[k], sil_ref[k])
+        if inside.sum() < MIN_PIXELS:
+            continue
+        smooth, fine, edges, bright = _parts_of(image, ref, inside)
+        m = smoothed[j]
+        for size, acc in ((np.abs(smooth), rho_s), (np.abs(fine), rho_f)):
+            acc.append(_spearman(m[inside], ndimage.gaussian_filter(size, BAND)[inside])[0])
+        y, x = np.unravel_index(m.argmax(), m.shape)
+        if not inside[y, x]:
+            continue
+        for region, on, area in ((edges, on_e, area_e), (bright, on_b, area_b)):
+            near = ndimage.binary_dilation(region, iterations=NEAR) & inside
+            on.append(near[y, x])
+            area.append(near.sum() / inside.sum())
+    mean = lambda v: float(np.nanmean(v)) if len(v) else float("nan")
+    out.update({"pixel_rho_smooth": mean(rho_s), "pixel_rho_fine": mean(rho_f), "max_inside_n": len(on_e),
+                "max_near_edges": mean(on_e), "near_edges_area": mean(area_e),
+                "max_near_bright": mean(on_b), "near_bright_area": mean(area_b)})
+    return out

@@ -396,6 +396,11 @@ def test_alignment_checks_run(shared):
     got = {(r["kind"], r["amplitude"], r["method"]): r for r in rows}
     assert len(rows) == 8 and got["local", 0.0, "head"]["measured_gap"] == 0
     assert abs(got["local", 0.0, "head"]["image_auroc"] - a["image_auroc"]) < 1e-6
+    parts = alignment.difference_parts(ds, sil_photo, sil_ref)
+    assert len(parts["fine_gap"]) == ds.defect_types.count("good")
+    assert np.nanmax(parts["smooth_gap"]) < 0.01 and np.nanmax(parts["fine_gap"]) < 0.01  # refs are exact here
+    h = alignment.difference_link(head, ds.defect_types, parts, ds, sil_photo, sil_ref)
+    assert {"spearman_fine", "pixel_rho_fine", "max_near_edges", "near_edges_area"} <= set(h)
 
 
 def test_alignment_perturb_refs():
@@ -420,6 +425,28 @@ def test_alignment_appearance_gap():
     darker = (img.astype(int) - 20 * sil[..., None]).clip(0, 255).astype(np.uint8)
     assert alignment.appearance_gap(img, img, inside) == 0
     assert abs(alignment.appearance_gap(darker, img, inside) - 20 / 255) < 1e-6
+
+
+def test_alignment_difference_parts():
+    """A smooth change goes to the smooth part; a thin bright line on an inner edge goes to
+    the fine part, to the edges and to the bright spots."""
+    from detector import alignment
+    ref = object_image()
+    ref[30:90, 60:90] = (0.35, 0.33, 0.3)                      # two faces: an inner edge at x = 60
+    ref = (ref * 255).astype(np.uint8)
+    inside = alignment.interior(alignment.silhouette(ref), alignment.silhouette(ref))
+    yy, _ = np.mgrid[:120, :120]
+    shade = (ref / 255.0 + (0.03 * np.sin(yy / 12.0) * inside)[..., None]).clip(0, 1)
+    smooth, fine = alignment.split_difference((shade * 255).astype(np.uint8), ref, inside)
+    assert np.abs(smooth[inside]).mean() > 3 * np.abs(fine[inside]).mean()
+    line = ref.copy()
+    line[34:86, 59:61] = 250                                   # highlight on the inner edge
+    smooth, fine = alignment.split_difference(line, ref, inside)
+    assert np.abs(fine[inside]).mean() > np.abs(smooth[inside]).mean()
+    edges, bright = alignment.edges_and_bright(line, ref, inside)
+    assert edges[50, 60] and bright[50, 60] and not edges[50, 40]
+    a = np.abs(alignment._gray(line) - alignment._gray(ref))
+    assert a[edges].sum() / a[inside].sum() > 0.9
 
 
 def test_local_appearance_on_the_object_only():

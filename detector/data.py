@@ -108,7 +108,8 @@ def local_appearance(ref, rng, max_amplitude=APPEARANCE_MAX, scale=APPEARANCE_SC
     A smooth random field (zero mean on the object, mean absolute size drawn in
     [0, max_amplitude]) is added inside the silhouette of the reference, defect included:
     the labels do not change, so the head sees good pixels where reference and image differ
-    in shading, as a real photo and its render do, and defects with shading on top of them.
+    in shading, as the MAD-Sim test image (a Blender render) and the splat render do, and
+    defects with shading on top of them.
     Leaving the defect out would cut a hole in the field exactly at the defect, a cue that
     does not exist at test time. Ablation of the notebook section 10; off by default.
     """
