@@ -24,6 +24,9 @@ G  perturbed     an appearance difference of known size added to the reference i
 H  parts         the difference between test image and reference inside the object split
                  into a smooth part and a fine one, and how much of it falls on edges and on
                  bright spots; which part goes with the score and where the maxima fall
+pose check       (Cat) order and table of the visual check of the reference pose, §11.3
+score modes      image AUROC with the maximum of the map and with the mean of its top-k
+                 pixels (ROADMAP §5), §11.4
 
 "photo" in names and comments means the MAD-Sim test image: a Blender render of the
 object, not a real photograph. The reference is a render of the splat (SH degree 0, as in
@@ -458,3 +461,60 @@ def difference_link(raw_maps, types, parts, test_ds, sil_photo, sil_ref):
                 "max_near_edges": mean(on_e), "near_edges_area": mean(area_e),
                 "max_near_bright": mean(on_b), "near_bright_area": mean(area_b)})
     return out
+
+
+# ------------------------------------------------------- pose check (Cat) ----
+
+def pose_check_order(head_scores, n_extreme=10, seeds=(0, 1)):
+    """Order in which the good images were shown for the visual pose check of §11.3.
+
+    First the n_extreme highest and n_extreme lowest head scores, shuffled with seeds[0]
+    (shown as #0 .. #2n-1), then the others, shuffled with seeds[1]. Scores were hidden
+    while judging. Returns a list of (group, j), j indexing head_scores.
+    """
+    order = np.argsort(-np.asarray(head_scores))
+    n_extreme = min(n_extreme, len(order) // 2)
+    first = [("alto", j) for j in order[:n_extreme]] + [("basso", j) for j in order[-n_extreme:]]
+    first = [first[i] for i in np.random.default_rng(seeds[0]).permutation(len(first))]
+    rest = order[n_extreme:len(order) - n_extreme]
+    return first + [("medio", rest[i]) for i in np.random.default_rng(seeds[1]).permutation(len(rest))]
+
+
+def pose_check_table(types, head_all, sp_all, wrong, doubtful=(), **order_args):
+    """Rows of the pose check: one per good image, in the order shown.
+
+    types, head_all, sp_all: defect types and image scores of all test images;
+    wrong:    the numbers (#) judged to have a wrong reference pose;
+    doubtful: the subset of `wrong` judged with doubt.
+    above_defect_median is the false alarm of A (§9): above the median defective image.
+    """
+    types = np.asarray(types)
+    good = np.flatnonzero(types == "good")
+    head_s, sp_s = np.asarray(head_all)[good], np.asarray(sp_all)[good]
+    med_head = np.median(np.asarray(head_all)[types != "good"])
+    med_sp = np.median(np.asarray(sp_all)[types != "good"])
+    head_rank = stats.rankdata(-head_s, method="min")
+    sp_rank = stats.rankdata(-sp_s, method="min")
+    rows = []
+    for n, (group, j) in enumerate(pose_check_order(head_s, **order_args)):
+        rows.append({"n": n, "group": group, "test_index": int(good[j]),
+                     "head_score": float(head_s[j]), "splatpose_score": float(sp_s[j]),
+                     "wrong_pose": n in wrong, "doubtful": n in doubtful,
+                     "head_rank": int(head_rank[j]), "splatpose_rank": int(sp_rank[j]),
+                     "head_above_defect_median": bool(head_s[j] > med_head),
+                     "splatpose_above_defect_median": bool(sp_s[j] > med_sp)})
+    return rows
+
+
+# ------------------------------------------------------ image score top-k ----
+
+def score_modes(raw_maps, masks, types, modes=("max", "topk")):
+    """Image AUROC (overall and per defect type) with each image score of common.eval:
+    the maximum of the map (Tab. 2) or the mean of its top-k pixels (k as in
+    common.eval.image_scores, fixed there before any result)."""
+    rows = []
+    for mode in modes:
+        m = ceval.evaluate(raw_maps, masks, types, score_mode=mode, with_aupro=False)
+        rows.append({"score": mode, "image_auroc": m["image_auroc"],
+                     **{f"image_auroc_{t}": v["image_auroc"] for t, v in m["per_type"].items()}})
+    return rows

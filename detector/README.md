@@ -15,7 +15,7 @@ Notebook: [`notebooks/04_detector.ipynb`](../notebooks/04_detector.ipynb) (Colab
 | `infer.py` | mappe sul test reale, valutazione, righe in `results/p3/*.csv` |
 | `experiments.py` | Tab. 2, baseline 2D, le domande Q1–Q4 e l'ablation `localaug` (§10) |
 | `report.py` | Tab. 2 (Markdown/LaTeX), tabelle per tipo, curva Q3, matrice Q4, figure qualitative |
-| `alignment.py` | analisi del divario con SplatPose su Owl e Cat (notebook §9): falsi allarmi, allineamento delle sagome foto/riferimento, riferimento spostato, disallineamento visto in training, differenza di aspetto foto/render dentro l'oggetto (test e training), difetti mancati, differenza di aspetto aggiunta al riferimento, parti della differenza (morbida/fine, spigoli, punti luminosi) e legame col punteggio (§11). "Foto" = immagine di test MAD-Sim, un render Blender. Solo analisi, nessun training |
+| `alignment.py` | analisi del divario con SplatPose su Owl e Cat (notebook §9): falsi allarmi, allineamento delle sagome foto/riferimento, riferimento spostato, disallineamento visto in training, differenza di aspetto foto/render dentro l'oggetto (test e training), difetti mancati, differenza di aspetto aggiunta al riferimento, parti della differenza (morbida/fine, spigoli, punti luminosi) e legame col punteggio (§11), controllo visivo delle pose di Cat (§11.3), score di immagine massimo contro top-k (§11.4). "Foto" = immagine di test MAD-Sim, un render Blender. Solo analisi, nessun training |
 
 ## Modello
 

@@ -401,6 +401,8 @@ def test_alignment_checks_run(shared):
     assert np.nanmax(parts["smooth_gap"]) < 0.01 and np.nanmax(parts["fine_gap"]) < 0.01  # refs are exact here
     h = alignment.difference_link(head, ds.defect_types, parts, ds, sil_photo, sil_ref)
     assert {"spearman_fine", "pixel_rho_fine", "max_near_edges", "near_edges_area"} <= set(h)
+    modes = {r["score"]: r for r in alignment.score_modes(head, ds.masks, ds.defect_types)}
+    assert set(modes) == {"max", "topk"} and abs(modes["max"]["image_auroc"] - a["image_auroc"]) < 1e-9
 
 
 def test_alignment_perturb_refs():
@@ -447,6 +449,24 @@ def test_alignment_difference_parts():
     assert edges[50, 60] and bright[50, 60] and not edges[50, 40]
     a = np.abs(alignment._gray(line) - alignment._gray(ref))
     assert a[edges].sum() / a[inside].sum() > 0.9
+
+
+def test_alignment_pose_check():
+    """Extremes first (#0-#19), then the middle; every good image exactly once; false
+    alarms and ranks computed on the good images only."""
+    from detector import alignment
+    rng = np.random.default_rng(0)
+    types = ["good"] * 36 + ["Stains"] * 10
+    head, sp = rng.random(46), rng.random(46) * 1000
+    order = alignment.pose_check_order(head[:36])
+    assert sorted(j for _, j in order) == list(range(36))
+    top = set(np.argsort(-head[:36])[:10])
+    assert {j for g, j in order[:20] if g == "alto"} == top and all(g == "medio" for g, _ in order[20:])
+    rows = alignment.pose_check_table(types, head, sp, wrong=[0, 21], doubtful=[21])
+    assert [r["n"] for r in rows if r["wrong_pose"]] == [0, 21] and sum(r["doubtful"] for r in rows) == 1
+    assert sorted(r["head_rank"] for r in rows) == list(range(1, 37))
+    med = np.median(head[36:])
+    assert sum(r["head_above_defect_median"] for r in rows) == int((head[:36] > med).sum())
 
 
 def test_local_appearance_on_the_object_only():
