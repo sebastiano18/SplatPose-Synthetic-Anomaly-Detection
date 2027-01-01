@@ -108,3 +108,36 @@ python -m extensions.dinov2.head report
 - **Disconnessioni**: un training riparte dall'ultima epoca finita. Una cartella che non si può usare viene rinominata `_old<k>`, mai cancellata.
 
 Sul Drive: teste in `detector/<dataset>_<modo>_<classe>_<backbone>_s<seed>/`, mappe in `ext_dinov2/heads/<testa>/<refs>/<classe>/`. Notebook: `notebooks/06_dinov2_b6.ipynb`. Test su CPU: `tests/test_dinov2_head.py`.
+
+### Risultati (31 dic 2026 – 1 gen 2027, media delle 4 classi, `synth_*_v3`, seed 0, `results/ext/`)
+
+Test reale, run ufficiali `a1_*` (image AUROC per classe, poi medie image / pixel AUROC / AUPRO):
+
+| Metodo | Unicorn | Mallard | Owl | Cat | Image | Pixel | AUPRO |
+|---|---|---|---|---|---|---|---|
+| `single/effnet_b4` | 53.9 | 61.8 | 54.4 | 53.0 | 55.7 | 70.8 | 67.4 |
+| `single/dinov2_392` | 50.8 | 54.9 | 51.2 | 57.1 | 53.5 | 70.7 | 63.7 |
+| `two/effnet_b4` | **93.4** | **95.9** | **65.0** | 72.0 | 81.6 | **99.0** | **94.3** |
+| `two/dinov2_392` | 92.2 | 94.5 | 63.3 | **76.7** | **81.7** | 98.1 | 92.6 |
+
+Transfer sintetico → reale (validation sintetica → test reale, media delle 4 classi) e image AUROC per tipo di difetto reale:
+
+| Metodo | Image val → test (Δ) | Pixel val → test (Δ) | Burrs | Missing | Stains |
+|---|---|---|---|---|---|
+| `single/effnet_b4` | 92.6 → 55.7 (−36.8) | 99.2 → 70.8 (−28.5) | 58.5 | 53.0 | 61.9 |
+| `single/dinov2_392` | 94.7 → 53.5 (−41.2) | 99.6 → 70.7 (−28.8) | 63.9 | 50.2 | 50.7 |
+| `two/effnet_b4` | 98.0 → 81.6 (−16.4) | 99.8 → 99.0 (−0.9) | 77.0 | **87.4** | 69.8 |
+| `two/dinov2_392` | 97.0 → 81.7 (−15.4) | 99.9 → 98.1 (−1.7) | **79.7** | 86.2 | **70.1** |
+
+Con gli errori sui refs di `default_s0` (teste `two-stream`, image AUROC media, fra parentesi la variazione rispetto a `none`):
+
+| Errore | `two/effnet_b4` | `two/dinov2_392` |
+|---|---|---|
+| nessuno (`none`) | 81.9 | 82.0 |
+| spostamento 2 / 4 / 8 px | 82.8 / 77.6 / 58.6 (−23.3) | 81.2 / 73.3 / **60.6** (−21.4) |
+| rotazione 2° / 5° | 82.9 / 69.5 (−12.4) | 81.1 / **70.1** (−11.9) |
+| sfocatura 1 / 2 px | 80.2 / **69.3** (−12.5) | 79.5 / 66.0 (−16.0) |
+
+- **Transfer sintetico → reale:** con la testa `two-stream`, DINOv2 colma il divario di 6 punti che aveva nel confronto fisso di B5 e chiude praticamente alla pari di EfficientNet-B4 in image AUROC (**81.7** contro **81.6**, meglio su `16Cat` e `Burrs`), mentre resta leggermente sotto in localizzazione (pixel AUROC 98.1 contro 99.0, AUPRO 92.6 contro 94.3) per via della griglia più grossolana delle patch 14×14.
+- **Single-stream vs two-stream:** senza render di riferimento entrambi i backbone crollano vicino al caso sul reale (53.5 e 55.7, calo di ~40 punti rispetto alla validation sintetica): il transfer dipende dal confronto con il render, non dal backbone.
+- **Robustezza nella testa:** a differenza del confronto fisso (B5), nelle teste `two-stream` il vantaggio di DINOv2 sui disallineamenti grandi si riduce molto (`shift8`: 60.6 contro 58.6; `rot5`: 70.1 contro 69.5), mentre EfficientNet tiene un po' meglio su `shift4` e `blur2`. Nel complesso, nessuna delle teste addestrate solo su sintetico raggiunge ancora il confronto fisso di SplatPose (91.4): il collo di bottiglia resta il gap fra difetti sintetici e reali.
