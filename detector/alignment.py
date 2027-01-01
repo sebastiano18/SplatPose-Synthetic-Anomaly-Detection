@@ -518,3 +518,19 @@ def score_modes(raw_maps, masks, types, modes=("max", "topk")):
         rows.append({"score": mode, "image_auroc": m["image_auroc"],
                      **{f"image_auroc_{t}": v["image_auroc"] for t, v in m["per_type"].items()}})
     return rows
+
+
+# ---------------------------------------------------------------- figures ----
+
+def crop_box(mask, margin=10):
+    """Square crop (row slice, column slice) around the True pixels of mask plus a margin,
+    kept inside the image: the objects fill a small part of the 224 x 224 frame."""
+    h, w = mask.shape
+    ys, xs = np.nonzero(mask)
+    if len(ys) == 0:
+        return slice(0, h), slice(0, w)
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    side = int(min(max(y1 - y0, x1 - x0) + 2 * margin, h, w))
+    top = int(np.clip((y0 + y1) // 2 - side // 2, 0, h - side))
+    left = int(np.clip((x0 + x1) // 2 - side // 2, 0, w - side))
+    return slice(top, top + side), slice(left, left + side)

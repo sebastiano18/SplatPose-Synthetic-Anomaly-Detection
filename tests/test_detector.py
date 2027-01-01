@@ -469,6 +469,20 @@ def test_alignment_pose_check():
     assert sum(r["head_above_defect_median"] for r in rows) == int((head[:36] > med).sum())
 
 
+def test_alignment_crop_box():
+    from detector import alignment
+    m = np.zeros((224, 224), bool)
+    m[100:140, 50:70] = True
+    ys, xs = alignment.crop_box(m, margin=10)
+    assert ys.stop - ys.start == xs.stop - xs.start == 60                 # square, longest side + 2 margins
+    assert m[ys, xs].sum() == m.sum()                                     # the whole object is inside
+    m[:] = False
+    m[0:5, 200:224] = True                                                # near the border: stays inside the image
+    ys, xs = alignment.crop_box(m, margin=10)
+    assert ys.start >= 0 and xs.stop <= 224 and m[ys, xs].sum() == m.sum()
+    assert alignment.crop_box(np.zeros((8, 8), bool)) == (slice(0, 8), slice(0, 8))
+
+
 def test_local_appearance_on_the_object_only():
     img = (object_image(spot=(60, 60, 6)) * 255).astype(np.uint8)
     sil = ddata.silhouette(img)
