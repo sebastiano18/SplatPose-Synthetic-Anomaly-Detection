@@ -299,6 +299,19 @@ def test_plot_examples(shared):
     assert len(fig.axes) == 2 * 5 and "%" in fig.axes[3].texts[0].get_text()
 
 
+def test_plot_compare(shared):
+    import matplotlib
+    matplotlib.use("Agg")
+    from detector import report
+    experiments.main(["tab2", "--dataset", "synth_t", "--classes", CLS, "--epochs", "1", "--modes", "two",
+                      "--backbone", "tiny", "--num-workers", "0", "--batch-size", "4"])
+    rows = io.read_index(ddata.test_index_path(CLS))
+    fig = report.plot_compare([(CLS, rows[0]["id"]), (CLS, rows[-1]["id"])], {CLS: "r"},
+                              {"Image + ref.": {CLS: f"synth_t_two_{CLS}_s0"}})
+    assert len(fig.axes) == 2 * 5 and fig.axes[3].texts[0].get_text().endswith("%")
+    assert fig.axes[0].get_title() == "Blender test image"
+
+
 def test_resolve_datasets_and_label():
     assert experiments.resolve_datasets("synth_v3", [CLS]) == {CLS: "synth_v3"}
     assert experiments.resolve_datasets(f"{CLS}=a,03Mallard=b", [CLS, "03Mallard"]) == {CLS: "a", "03Mallard": "b"}

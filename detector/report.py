@@ -141,6 +141,53 @@ def cross_object_matrix(mode="two", seed=0, metric="image_auroc", classes=paths.
     return trains, m
 
 
+def plot_compare(picks, runs, experiments, mad_root=None, fontsize=15, margin=10):
+    """Report figure: one row per (class, test id) in picks, cropped around the object.
+
+    Columns: Blender test image, splat reference, ground truth, SplatPose map and one map per
+    entry of experiments ({"label": {class: experiment name}}). As in plot_examples, each method
+    has one colour scale per class (1st-99.9th percentile of its smoothed maps over the test set)
+    and the corner number is the share of good test images whose image score is lower
+    (100% = above every good image, so the image is found without false alarms).
+    """
+    import matplotlib.pyplot as plt
+    from detector.alignment import crop_box
+    from detector.data import ref_path, silhouette, test_index_path
+    cols = ["Blender test image", "Splat reference", "Ground truth", "SplatPose"] + list(experiments)
+    fig, axs = plt.subplots(len(picks), len(cols), figsize=(2.6 * len(cols), 2.75 * len(picks)),
+                            squeeze=False, constrained_layout=True)
+    for i, (cls, sid) in enumerate(picks):
+        rows = io.read_index(test_index_path(cls))
+        n = next(k for k, r in enumerate(rows) if r["id"] == sid)
+        r = rows[n]
+        good = np.array([x["defect_type"] == "good" for x in rows])
+        image = io.load_image(Path(mad_root or paths.mad_dir()) / cls / r["image_path"])
+        ref = io.load_image(ref_path(paths.run_dir(runs[cls], cls) / "refs", n))
+        gt = (io.load_mask(Path(mad_root or paths.mad_dir()) / cls / r["mask_path"]) if r["mask_path"]
+              else np.zeros(image.shape[:2], bool))
+        ys, xs = crop_box(silhouette(image) | silhouette(ref) | gt, margin)
+        maps = {"SplatPose": io.load_maps(paths.run_dir(runs[cls], cls) / "anomaly_maps.npy")}
+        maps.update({k: io.load_maps(paths.detector_dir(e[cls]) / cls / "anomaly_maps.npy")
+                     for k, e in experiments.items()})
+        for j, im in enumerate((image, ref, gt)):
+            axs[i, j].imshow(im[ys, xs], cmap="gray" if im.ndim == 2 else None)
+        for j, (name, m) in enumerate(maps.items(), start=3):
+            m = ceval.postprocess(m)
+            lo, hi = np.percentile(m[:, ::4, ::4], [1, 99.9])
+            scores = m.reshape(len(m), -1).max(1)
+            axs[i, j].imshow(m[n][ys, xs], cmap="jet", vmin=lo, vmax=hi)
+            rank = 100 * np.mean(scores[good] < scores[n])
+            axs[i, j].text(0.03, 0.97, f"{rank:.0f}%", transform=axs[i, j].transAxes, fontsize=fontsize - 2,
+                           va="top", color="white", bbox={"facecolor": "black", "alpha": 0.6, "pad": 2})
+        axs[i, 0].set_ylabel(f"{SHORT.get(cls, cls)} · {r['defect_type']}", fontsize=fontsize)
+    for j, c in enumerate(cols):
+        axs[0, j].set_title(c, fontsize=fontsize)
+    for a in axs.ravel():
+        a.set_xticks([])
+        a.set_yticks([])
+    return fig
+
+
 def plot_examples(cls, ids, run, experiments, mad_root=None, smooth=True):
     """Qualitative grid: test image · reference · GT · SplatPose map · one map per experiment.
 
